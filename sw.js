@@ -1,5 +1,5 @@
 // Service Worker PWA pour Mbongo (cache des ressources applicatives, données 100 % locales en IndexedDB)
-const CACHE_NAME = "mbongo-pwa-v1";
+const CACHE_NAME = "mbongo-pwa-v2";
 const APP_ASSETS = [
   "./",
   "./index.html",

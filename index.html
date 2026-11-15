@@ -13,7 +13,7 @@
   <link rel="apple-touch-icon" href="./icon.svg" />
   <link
     rel="stylesheet"
-    href="https://cdn.jsdelivr.net/npm/@stlite/mountable@0.76.0/build/stlite.css"
+    href="https://cdn.jsdelivr.net/npm/@stlite/browser@1.12.2/build/stlite.css"
   />
   <style>
     html, body, #root {
@@ -28,8 +28,9 @@
 <body>
   <div id="root"></div>
 
-  <script src="https://cdn.jsdelivr.net/npm/@stlite/mountable@0.76.0/build/stlite.js"></script>
-  <script>
+  <script type="module">
+    import { mount } from "https://cdn.jsdelivr.net/npm/@stlite/browser@1.12.2/build/stlite.js";
+
     // Demande au navigateur de ne jamais purger automatiquement l'IndexedDB locale de l'appareil
     if (navigator.storage && navigator.storage.persist) {
       navigator.storage.persist();
@@ -44,7 +45,7 @@
 
     // Montage de l'application Python Streamlit 100 % dans le navigateur (WebAssembly)
     // Le dossier /home/pyodide/data est persisté localement dans l'IndexedDB de l'appareil.
-    stlite.mount(
+    mount(
       {
         requirements: ["pandas", "plotly", "reportlab"],
         entrypoint: "app.py",
@@ -83,4 +84,3 @@
   </script>
 </body>
 </html>
-
