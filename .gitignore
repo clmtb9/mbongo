@@ -1,0 +1,11 @@
+# Données personnelles et bancaires (100 % locales, ne jamais publier en ligne)
+data/
+
+# Cache Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.DS_Store
+
