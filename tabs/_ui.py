@@ -13,199 +13,432 @@ import config
 import recurrence
 import storage
 
-DEFAULT_THEME = "Classique (Origine)"
+DEFAULT_THEME = "Auto (Système)"
 
 THEMES: dict[str, dict[str, str]] = {
-    "Classique (Origine)": {
-        "description": "Apparence d'origine de l'application (aucune surcharge CSS).",
-        "css": "",
+    "Auto (Système)": {
+        "description": "Suit automatiquement le thème clair ou sombre du système.",
+        "mode": "auto",
     },
-    "Fintech Émeraude": {
-        "description": "Ambiance néo-banque sombre : cartes vitrées, accents vert émeraude et police Plus Jakarta Sans.",
-        "css": """
-        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap');
-        :root {
-            --mb-bg: #0b111e;
-            --mb-bg-grad: radial-gradient(1200px 500px at 15% -10%, rgba(16, 185, 129, 0.13), transparent 60%),
-                          radial-gradient(900px 400px at 85% 0%, rgba(56, 189, 248, 0.08), transparent 55%),
-                          #0b111e;
-            --mb-surface: rgba(21, 31, 50, 0.72);
-            --mb-surface-hover: rgba(28, 42, 66, 0.88);
-            --mb-border: rgba(148, 163, 184, 0.16);
-            --mb-border-accent: rgba(16, 185, 129, 0.45);
-            --mb-accent: #10b981;
-            --mb-accent-soft: rgba(16, 185, 129, 0.16);
-            --mb-text: #f1f5f9;
-            --mb-muted: #94a3b8;
-            --mb-radius: 14px;
-        }
-        """,
+    "Sombre": {
+        "description": "Charbon profond (#0e0e10) et contraste blanc pur.",
+        "mode": "dark",
     },
-    "Minuit Indigo": {
-        "description": "Style SaaS épuré (inspiré de Linear / Stripe) : fond carbone, lueurs indigo-violet et bordures fines.",
-        "css": """
-        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap');
-        :root {
-            --mb-bg: #090a0f;
-            --mb-bg-grad: radial-gradient(1100px 480px at 50% -15%, rgba(99, 102, 241, 0.18), transparent 65%),
-                          radial-gradient(800px 400px at 90% 10%, rgba(168, 85, 247, 0.10), transparent 55%),
-                          #090a0f;
-            --mb-surface: rgba(19, 21, 31, 0.78);
-            --mb-surface-hover: rgba(27, 30, 44, 0.92);
-            --mb-border: rgba(255, 255, 255, 0.09);
-            --mb-border-accent: rgba(129, 140, 248, 0.50);
-            --mb-accent: #818cf8;
-            --mb-accent-soft: rgba(99, 102, 241, 0.18);
-            --mb-text: #f8fafc;
-            --mb-muted: #94a3b8;
-            --mb-radius: 12px;
-        }
-        """,
-    },
-    "Patrimoine Or & Cuivre": {
-        "description": "Ambiance banque privée : tons anthracite chauds, accents ambre doré et contraste feutré.",
-        "css": """
-        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap');
-        :root {
-            --mb-bg: #11100e;
-            --mb-bg-grad: radial-gradient(1100px 480px at 20% -10%, rgba(245, 158, 11, 0.12), transparent 60%),
-                          radial-gradient(800px 400px at 85% 0%, rgba(217, 119, 6, 0.08), transparent 55%),
-                          #11100e;
-            --mb-surface: rgba(28, 25, 23, 0.80);
-            --mb-surface-hover: rgba(41, 37, 36, 0.92);
-            --mb-border: rgba(245, 158, 11, 0.18);
-            --mb-border-accent: rgba(245, 158, 11, 0.50);
-            --mb-accent: #f59e0b;
-            --mb-accent-soft: rgba(245, 158, 11, 0.16);
-            --mb-text: #fafaf9;
-            --mb-muted: #a8a29e;
-            --mb-radius: 14px;
-        }
-        """,
-    },
-    "Clair Minimaliste": {
-        "description": "Thème clair haute lisibilité : fond papier doux, cartes blanches ombrées et accents bleu océan.",
-        "css": """
-        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap');
-        :root {
-            --mb-bg: #f8fafc;
-            --mb-bg-grad: linear-gradient(180deg, #f1f5f9 0%, #f8fafc 260px);
-            --mb-surface: rgba(255, 255, 255, 0.95);
-            --mb-surface-hover: #ffffff;
-            --mb-border: rgba(15, 23, 42, 0.10);
-            --mb-border-accent: rgba(37, 99, 235, 0.45);
-            --mb-accent: #2563eb;
-            --mb-accent-soft: rgba(37, 99, 235, 0.12);
-            --mb-text: #0f172a;
-            --mb-muted: #475569;
-            --mb-radius: 14px;
-        }
-        """,
+    "Clair": {
+        "description": "Fond papier neutre (#f6f6f7) et cartes blanches (#ffffff).",
+        "mode": "light",
     },
 }
+
+_LARUCHE_TOKENS_CSS = """
+:root,
+:root[data-theme='dark'] {
+  --bg: #0e0e10;
+  --card: #18181b;
+  --card-hover: #222226;
+  --line: #27272a;
+  --text: #fafafa;
+  --muted: #a1a1aa;
+  --accent: #fafafa;
+  --accent-fg: #09090b;
+  --ok: #22c55e;
+  --bad: #ef4444;
+  --logo-bg: #181818;
+  --logo-fg: #fafafa;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) {
+    --bg: #f6f6f7;
+    --card: #ffffff;
+    --card-hover: #f0f0f3;
+    --line: #e4e4e7;
+    --text: #111113;
+    --muted: #71717a;
+    --accent: #111113;
+    --accent-fg: #ffffff;
+    --logo-bg: #ffffff;
+    --logo-fg: #111113;
+  }
+}
+
+:root[data-theme='light'] {
+  --bg: #f6f6f7;
+  --card: #ffffff;
+  --card-hover: #f0f0f3;
+  --line: #e4e4e7;
+  --text: #111113;
+  --muted: #71717a;
+  --accent: #111113;
+  --accent-fg: #ffffff;
+  --logo-bg: #ffffff;
+  --logo-fg: #111113;
+}
+"""
+
+_LARUCHE_FORCE_LIGHT = """
+:root {
+  --bg: #f6f6f7;
+  --card: #ffffff;
+  --card-hover: #f0f0f3;
+  --line: #e4e4e7;
+  --text: #111113;
+  --muted: #71717a;
+  --accent: #111113;
+  --accent-fg: #ffffff;
+  --logo-bg: #ffffff;
+  --logo-fg: #111113;
+}
+"""
+
+_LARUCHE_FORCE_DARK = """
+:root {
+  --bg: #0e0e10;
+  --card: #18181b;
+  --card-hover: #222226;
+  --line: #27272a;
+  --text: #fafafa;
+  --muted: #a1a1aa;
+  --accent: #fafafa;
+  --accent-fg: #09090b;
+  --logo-bg: #181818;
+  --logo-fg: #fafafa;
+}
+"""
 
 _SHARED_THEME_RULES = """
 html, body, [class*="css"], .stApp {
-    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif !important;
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif !important;
+    font-size: 15px !important;
+    line-height: 1.45 !important;
+    -webkit-font-smoothing: antialiased !important;
 }
 .stApp {
-    background: var(--mb-bg-grad) !important;
-    color: var(--mb-text) !important;
+    background: var(--bg) !important;
+    color: var(--text) !important;
+}
+[data-testid="stAppDeployButton"] {
+    display: none !important;
 }
 header[data-testid="stHeader"] {
     background: transparent !important;
 }
-section[data-testid="stSidebar"] {
-    background-color: var(--mb-surface) !important;
-    border-right: 1px solid var(--mb-border) !important;
-    backdrop-filter: blur(14px);
+div.block-container {
+    max-width: 760px !important;
+    margin: 0 auto !important;
+    padding: 20px 16px 48px !important;
 }
+div.block-container > div[data-testid="stVerticalBlock"] {
+    gap: 28px !important;
+}
+section[data-testid="stSidebar"] {
+    background-color: var(--card) !important;
+    border-right: 1px solid var(--line) !important;
+}
+section[data-testid="stSidebar"] * {
+    color: var(--text);
+}
+
+/* En-tête LaRuche */
+.lr-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 14px 20px;
+    margin-bottom: 4px;
+}
+.lr-header-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+.lr-logo-squircle {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    background: var(--logo-bg);
+    border: 1px solid var(--line);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--logo-fg);
+}
+.lr-title {
+    font-size: 1.25rem;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    color: var(--text);
+    line-height: 1.2;
+    margin: 0;
+}
+.lr-header-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+.lr-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 0.84rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+.lr-status-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 999px;
+    display: inline-block;
+    flex-shrink: 0;
+}
+.lr-status-dot.ok { background: var(--ok); }
+.lr-status-dot.bad { background: var(--bad); }
+
+/* Typographie & Hiérarchie */
+h1 {
+    font-size: 1.25rem !important;
+    font-weight: 700 !important;
+    letter-spacing: -0.025em !important;
+    color: var(--text) !important;
+}
+h2, h3, [data-testid="stSubheader"] {
+    font-size: 0.78rem !important;
+    font-weight: 600 !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.08em !important;
+    color: var(--muted) !important;
+    margin-top: 0.25rem !important;
+}
+small, .muted, [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p {
+    font-size: 0.84rem !important;
+    color: var(--muted) !important;
+}
+
+/* Cartes principales (20px, sans ombre portée) */
 div[data-testid="stVerticalBlockBorderWrapper"] {
-    background: var(--mb-surface) !important;
-    border: 1px solid var(--mb-border) !important;
-    border-radius: var(--mb-radius) !important;
-    padding: 0.85rem 1.05rem !important;
-    box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.25) !important;
-    backdrop-filter: blur(12px);
-    transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease !important;
+    background: var(--card) !important;
+    border: 1px solid var(--line) !important;
+    border-radius: 20px !important;
+    padding: 14px 16px !important;
+    box-shadow: none !important;
+    transition: border-color 0.15s ease, background-color 0.15s ease !important;
 }
 div[data-testid="stVerticalBlockBorderWrapper"]:hover {
-    border-color: var(--mb-border-accent) !important;
-    background: var(--mb-surface-hover) !important;
-    transform: translateY(-2px);
-    box-shadow: 0 12px 28px -8px rgba(0, 0, 0, 0.35) !important;
+    background: var(--card-hover) !important;
+    border-color: var(--line) !important;
 }
-div[data-testid="stMetricValue"] {
-    font-family: 'JetBrains Mono', 'Plus Jakarta Sans', monospace !important;
+
+/* Métriques & Chiffres tabulaires */
+div[data-testid="stMetricValue"],
+div[data-testid="stMetricValue"] > div,
+.tabular-nums {
+    font-variant-numeric: tabular-nums !important;
     font-weight: 700 !important;
     letter-spacing: -0.02em !important;
-    color: var(--mb-text) !important;
+    color: var(--text) !important;
 }
-div[data-testid="stMetricLabel"] {
+div[data-testid="stMetricLabel"],
+div[data-testid="stMetricLabel"] p {
     text-transform: uppercase !important;
-    font-size: 0.73rem !important;
+    font-size: 0.78rem !important;
     font-weight: 600 !important;
-    letter-spacing: 0.05em !important;
-    color: var(--mb-muted) !important;
+    letter-spacing: 0.08em !important;
+    color: var(--muted) !important;
 }
+.lr-hero-value {
+    font-size: 2.4rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.15;
+    color: var(--text);
+}
+.lr-hero-value.ok { color: var(--ok); }
+.lr-hero-value.bad { color: var(--bad); }
+
+/* Grille cartes CSS utilitaire */
+.lr-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 12px;
+}
+.lr-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    padding: 14px 16px;
+}
+.lr-item {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+.lr-item + .lr-item {
+    margin-top: 8px;
+}
+
+/* Onglets (14px conteneur, 12px onglet actif) */
 div[data-baseweb="tab-list"] {
-    background: var(--mb-surface) !important;
-    border: 1px solid var(--mb-border) !important;
-    border-radius: 12px !important;
-    padding: 4px 6px !important;
-    gap: 6px !important;
+    background: var(--card) !important;
+    border: 1px solid var(--line) !important;
+    border-radius: 14px !important;
+    padding: 4px !important;
+    gap: 4px !important;
     margin-bottom: 0.75rem !important;
+    overflow-x: auto !important;
+    scrollbar-width: none !important;
 }
 button[data-baseweb="tab"] {
-    border-radius: 9px !important;
-    padding: 0.45rem 1rem !important;
+    border-radius: 10px !important;
+    padding: 6px 12px !important;
+    font-size: 0.88rem !important;
     font-weight: 600 !important;
-    color: var(--mb-muted) !important;
-    transition: all 0.15s ease !important;
+    color: var(--muted) !important;
+    background: transparent !important;
+    white-space: nowrap !important;
+    transition: background-color 0.15s ease, color 0.15s ease !important;
+}
+button[data-baseweb="tab"]:hover {
+    background: var(--card-hover) !important;
+    color: var(--text) !important;
 }
 button[data-baseweb="tab"][aria-selected="true"] {
-    background: var(--mb-accent-soft) !important;
-    color: var(--mb-accent) !important;
+    background: var(--accent) !important;
+    color: var(--accent-fg) !important;
 }
-div[data-baseweb="tab-highlight"] {
-    background-color: var(--mb-accent) !important;
-    height: 2px !important;
-    border-radius: 2px !important;
+div[data-baseweb="tab-highlight"], div[data-baseweb="tab-border"] {
+    display: none !important;
 }
-.stButton > button, .stDownloadButton > button, div[data-testid="stPopover"] > div > button {
-    border-radius: 10px !important;
-    border: 1px solid var(--mb-border) !important;
+
+/* Boutons (12px) */
+.stButton > button,
+.stDownloadButton > button,
+div[data-testid="stPopover"] > div > button {
+    border-radius: 12px !important;
+    border: 1px solid var(--line) !important;
+    background: var(--card) !important;
+    color: var(--text) !important;
     font-weight: 600 !important;
-    transition: all 0.15s ease !important;
+    font-size: 0.9rem !important;
+    padding: 8px 14px !important;
+    box-shadow: none !important;
+    transition: background-color 0.15s ease, transform 0.1s ease, border-color 0.15s ease !important;
 }
-.stButton > button:hover, .stDownloadButton > button:hover, div[data-testid="stPopover"] > div > button:hover {
-    border-color: var(--mb-border-accent) !important;
+.stButton > button:hover,
+.stDownloadButton > button:hover,
+div[data-testid="stPopover"] > div > button:hover {
+    background: var(--card-hover) !important;
+    border-color: var(--line) !important;
+}
+.stButton > button:active,
+.stDownloadButton > button:active {
+    transform: scale(0.98) !important;
 }
 .stButton > button[kind="primary"] {
-    background: var(--mb-accent) !important;
-    border-color: var(--mb-accent) !important;
-    color: #ffffff !important;
+    background: var(--accent) !important;
+    border-color: var(--accent) !important;
+    color: var(--accent-fg) !important;
 }
-div[data-baseweb="input"], div[data-baseweb="select"] > div {
-    border-radius: 10px !important;
-    border-color: var(--mb-border) !important;
-    background-color: var(--mb-surface) !important;
+.stButton > button[kind="primary"]:hover {
+    opacity: 0.92 !important;
+    background: var(--accent) !important;
 }
-div[data-baseweb="input"]:focus-within, div[data-baseweb="select"] > div:focus-within {
-    border-color: var(--mb-accent) !important;
-    box-shadow: 0 0 0 2px var(--mb-accent-soft) !important;
+
+/* Champs de formulaire (12px) */
+div[data-baseweb="input"],
+div[data-baseweb="select"] > div,
+textarea,
+div[data-testid="stNumberInput"] > div > div {
+    border-radius: 12px !important;
+    border: 1px solid var(--line) !important;
+    background-color: var(--card) !important;
+    color: var(--text) !important;
+    box-shadow: none !important;
 }
-div[data-testid="stDataFrame"], details[data-testid="stExpander"] {
-    border-radius: var(--mb-radius) !important;
-    border: 1px solid var(--mb-border) !important;
+div[data-baseweb="input"] input,
+div[data-baseweb="select"] span,
+textarea {
+    color: var(--text) !important;
+}
+div[data-baseweb="input"]:focus-within,
+div[data-baseweb="select"] > div:focus-within {
+    border-color: var(--accent) !important;
+    box-shadow: none !important;
+}
+
+/* Zones vides / Upload CSV en pointillés (20px) */
+section[data-testid="stFileUploaderDropzone"] {
+    border-radius: 20px !important;
+    border: 1.5px dashed var(--line) !important;
+    background: var(--card) !important;
+}
+
+/* Listes, Expanders, Dataframes, Bannières (16px) */
+div[data-testid="stDataFrame"],
+details[data-testid="stExpander"],
+div[data-testid="stAlert"] {
+    border-radius: 16px !important;
+    border: 1px solid var(--line) !important;
+    background: var(--card) !important;
+    box-shadow: none !important;
     overflow: hidden !important;
 }
-details[data-testid="stExpander"] {
-    background: var(--mb-surface) !important;
+div[data-testid="stDataFrame"] * {
+    font-variant-numeric: tabular-nums !important;
 }
-h2, h3 {
-    letter-spacing: -0.015em !important;
-    font-weight: 700 !important;
+
+/* Toasts flottants (14px + ombre) */
+div[data-testid="stToast"] {
+    border-radius: 14px !important;
+    border: 1px solid var(--line) !important;
+    background: var(--card) !important;
+    color: var(--text) !important;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25) !important;
+    bottom: calc(14px + env(safe-area-inset-bottom)) !important;
+}
+
+/* Modales (24px desktop, bottom-sheet mobile < 560px) */
+div[data-testid="stDialog"] {
+    background: rgba(0, 0, 0, 0.55) !important;
+    backdrop-filter: blur(4px) !important;
+}
+div[data-testid="stDialog"] div[role="dialog"] {
+    background: var(--card) !important;
+    border: 1px solid var(--line) !important;
+    border-radius: 24px !important;
+    max-width: 480px !important;
+    color: var(--text) !important;
+    box-shadow: none !important;
+}
+@media (max-width: 560px) {
+    div.block-container {
+        padding: 12px 12px 36px !important;
+    }
+    .lr-header {
+        padding: 12px 14px;
+    }
+    div[data-testid="stDialog"] div[role="dialog"] {
+        position: fixed !important;
+        bottom: 0 !important;
+        left: 0 !important;
+        right: 0 !important;
+        margin: 0 !important;
+        max-width: 100% !important;
+        width: 100% !important;
+        border-radius: 24px 24px 0 0 !important;
+    }
 }
 """
 
@@ -220,28 +453,24 @@ def current_theme() -> str:
 
 
 def apply_theme() -> None:
-    """Injecte le CSS de base et, si un thème expérimental est actif, ses règles visuelles."""
-    base_css = """
-    [data-testid="stAppDeployButton"]{display:none;}
-    div.block-container{padding-top:3.2rem;padding-bottom:2rem;}
-    """
+    """Injecte le CSS LaRuche (tokens, typographie, rayons stricts et double thème natif)."""
     theme_name = current_theme()
-    theme_vars = THEMES.get(theme_name, {}).get("css", "").strip()
-    if theme_vars:
-        full_css = f"<style>{base_css}\n{theme_vars}\n{_SHARED_THEME_RULES}</style>"
-    else:
-        full_css = f"<style>{base_css}</style>"
+    mode = THEMES.get(theme_name, {}).get("mode", "auto")
+    override = ""
+    if mode == "light":
+        override = _LARUCHE_FORCE_LIGHT
+    elif mode == "dark":
+        override = _LARUCHE_FORCE_DARK
+    full_css = f"<style>{_LARUCHE_TOKENS_CSS}\n{override}\n{_SHARED_THEME_RULES}</style>"
     st.markdown(full_css, unsafe_allow_html=True)
 
 
 def render_theme_selector(col) -> None:
-    """Affiche un bouton popover `🎨` permettant de tester et d'inverser le thème en 1 clic."""
+    """Affiche un bouton popover permettant de basculer entre Auto, Sombre et Clair."""
     cur = current_theme()
-    is_custom = cur != DEFAULT_THEME
-    lbl = "🎨✨" if is_custom else "🎨"
-    with col.popover(lbl, help=f"Apparence : {cur} (cliquer pour tester ou revenir à l'original)", width="stretch"):
-        st.markdown("**🎨 Apparence de l'application**")
-        st.caption("Testez un habillage visuel en direct. Revenez à *Classique (Origine)* à tout moment.")
+    icon_lbl = {"Auto (Système)": "◐", "Sombre": "☾", "Clair": "☀"}.get(cur, "◐")
+    with col.popover(icon_lbl, help=f"Thème LaRuche : {cur}", width="stretch"):
+        st.markdown("**Apparence**")
         options = list(THEMES.keys())
         picked = st.radio(
             "Thème",
@@ -254,10 +483,6 @@ def render_theme_selector(col) -> None:
         if picked != cur:
             st.session_state["ui_theme"] = picked
             storage.save_json(config.DATA_DIR / "theme.json", {"ui_theme": picked})
-            st.rerun()
-        if is_custom and st.button("↺ Revenir au style d'origine", width="stretch", key="reset_theme_btn"):
-            st.session_state["ui_theme"] = DEFAULT_THEME
-            storage.save_json(config.DATA_DIR / "theme.json", {"ui_theme": DEFAULT_THEME})
             st.rerun()
 
 MONTH_NAMES = [
@@ -758,23 +983,65 @@ def _toggle_private() -> None:
     st.session_state["private"] = not bool(st.session_state.get("private", False))
 
 
+_LARUCHE_LOGO_SVG = (
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" '
+    'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M4 17V7l8 6 8-6v10"/>'
+    '</svg>'
+)
+
+
+def _render_laruche_header(ctx) -> None:
+    """En-tête LaRuche : logo squircle 30x30 + nom à gauche, pastille statut + état à droite."""
+    n_files = len(ctx.sources) if ctx.sources else 0
+    dot_cls = "ok" if ctx.has_data else "bad"
+    status_txt = f"{n_files} source{'s' if n_files > 1 else ''}" if ctx.has_data else "Aucune donnée"
+    if ctx.private:
+        status_txt += " · Confidentiel"
+    st.markdown(
+        f"""
+        <div class="lr-header">
+          <div class="lr-header-left">
+            <span class="lr-logo-squircle" aria-hidden="true">{_LARUCHE_LOGO_SVG}</span>
+            <span class="lr-title">Mbongo</span>
+          </div>
+          <div class="lr-header-right">
+            <span class="lr-status-pill">
+              <span class="lr-status-dot {dot_cls}"></span>
+              <span>{status_txt}</span>
+            </span>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def render_search_and_all_transactions(ctx) -> bool:
-    """Affiche l'en-tête compact (marque + barre de recherche + bouton transactions + bouton mode confidentiel).
+    """Affiche l'en-tête LaRuche + barre de recherche + bouton transactions + thème + mode confidentiel.
 
     Renvoie True lorsqu'une recherche est active ou que la page « Toutes les transactions » est ouverte
     (masque alors le reste des onglets et de l'application).
     """
+    _render_laruche_header(ctx)
+
     if not ctx.has_data:
-        st.title("💰 Mbongo")
-        st.caption("Analyse de dépenses bancaires — 100 % local")
+        c_info, c_theme, c_priv = st.columns([5.0, 0.55, 0.55], vertical_alignment="center")
+        c_info.caption("Importez un ou plusieurs fichiers CSV dans la barre latérale pour commencer.")
+        render_theme_selector(c_theme)
+        priv_lbl = "Masqué" if ctx.private else "Aperçu"
+        c_priv.button(
+            "🙈" if ctx.private else "👁",
+            key="top_private_btn_empty",
+            width="stretch",
+            type="primary" if ctx.private else "secondary",
+            help=f"Mode confidentiel ({priv_lbl})",
+            on_click=_toggle_private,
+        )
         return False
     show_all = st.session_state.get("show_all_tx_page", False)
 
-    c_brand, c_search, c_btn, c_theme, c_priv = st.columns([1.15, 2.9, 1.35, 0.42, 0.42], vertical_alignment="center")
-    c_brand.markdown(
-        '<div style="font-size:1.55rem;font-weight:700;line-height:1.2;margin:0;">💰 Mbongo</div>',
-        unsafe_allow_html=True,
-    )
+    c_search, c_btn, c_theme, c_priv = st.columns([3.4, 1.5, 0.55, 0.55], vertical_alignment="center")
     query = c_search.text_input(
         "Rechercher une transaction",
         key="global_tx_search",
@@ -785,7 +1052,7 @@ def render_search_and_all_transactions(ctx) -> bool:
     ) or ""
     active = show_all or bool(query.strip())
     total_ops = len(ctx.exp_all) + len(ctx.inc_all)
-    btn_label = "← Retour aux onglets" if active else f"📋 Transactions ({total_ops})"
+    btn_label = "← Retour" if active else f"Opérations ({total_ops})"
     btn_type = "primary" if active else "secondary"
     shortcut = "Esc" if (active and not st.session_state.get("_selected_tx")) else None
     c_btn.button(
@@ -797,10 +1064,9 @@ def render_search_and_all_transactions(ctx) -> bool:
         on_click=_on_tx_page_button,
     )
     render_theme_selector(c_theme)
-    priv_lbl = "🙈" if ctx.private else "👁️"
     priv_help = "Mode confidentiel actif (cliquer pour afficher les montants)" if ctx.private else "Masquer les montants (Mode confidentiel)"
     c_priv.button(
-        priv_lbl,
+        "🙈" if ctx.private else "👁",
         key="top_private_btn",
         width="stretch",
         type="primary" if ctx.private else "secondary",

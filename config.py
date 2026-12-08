@@ -185,7 +185,7 @@ COLOR_PALETTE = {
 }
 
 # Couleurs d'état (hausse / baisse, jauges de budget)
-COLOR_GOOD, COLOR_WARN, COLOR_BAD = "#59A14F", "#F28E2B", "#E15759"
+COLOR_GOOD, COLOR_WARN, COLOR_BAD = "#22c55e", "#f59e0b", "#ef4444"
 
 # --------------------------------------------------------------------------
 # Seuils par défaut

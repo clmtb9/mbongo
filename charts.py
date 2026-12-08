@@ -7,7 +7,13 @@ import plotly.graph_objects as go
 import colors
 import config
 
-_LAYOUT = dict(margin=dict(l=10, r=10, t=40, b=10), legend=dict(orientation="h", y=-0.2))
+_LAYOUT = dict(
+    margin=dict(l=10, r=10, t=40, b=10),
+    legend=dict(orientation="h", y=-0.2),
+    paper_bgcolor="rgba(0,0,0,0)",
+    plot_bgcolor="rgba(0,0,0,0)",
+    font=dict(family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif", color="#a1a1aa"),
+)
 
 
 def _hover(private: bool, fields: str) -> str:
@@ -30,7 +36,7 @@ def _finish(fig: go.Figure, title: str, private: bool, hide_y: bool = True) -> g
 
 def pie_type(breakdown: pd.DataFrame, private: bool = False) -> go.Figure:
     """Graphique 1 : répartition Récurrent vs Unique."""
-    colors_map = {config.RECURRING_LABEL: "#B07AA1", config.ONESHOT_LABEL: "#4E79A7"}
+    colors_map = {config.RECURRING_LABEL: "#fafafa", config.ONESHOT_LABEL: "#71717a"}
     fig = go.Figure(
         go.Pie(
             labels=breakdown["type"],
@@ -93,7 +99,7 @@ def pie_nature(kpi: dict, private: bool = False) -> go.Figure:
             labels=[config.FIXED_LABEL, config.VARIABLE_LABEL],
             values=[kpi["fixed"], kpi["variable"]],
             hole=0.45,
-            marker=dict(colors=["#4E79A7", "#F28E2B"]),
+            marker=dict(colors=["#fafafa", "#71717a"]),
             textinfo="label+percent",
             hovertemplate=_pie_hover(private),
         )

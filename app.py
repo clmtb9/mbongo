@@ -34,7 +34,7 @@ from tabs._ui import (
     show_transaction_dialog,
 )
 
-st.set_page_config(page_title="Mbongo", page_icon="💶", layout="wide")
+st.set_page_config(page_title="Mbongo", page_icon="./icon.svg", layout="centered", initial_sidebar_state="collapsed")
 apply_theme()
 
 

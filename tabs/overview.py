@@ -38,28 +38,45 @@ def _comparison_styler(cmp: pd.DataFrame, private: bool):
 
 def _render_kpis(ctx) -> None:
     k = analytics.kpis(ctx.exp, ctx.inc)
-    p = ctx.private
-    c1, c2, c3 = st.columns(3)
-    tot_delta = f"{k['count']} opérations"
-    if k["refunds_total"] > 0:
-        tot_delta += f" · Net de {config.fmt_amount(k['refunds_total'], p)} remboursés"
-    kpi(c1, "Total des dépenses", config.fmt_amount(k["total"], p), tot_delta)
-    kpi(c2, "Abonnements récurrents", config.fmt_amount(k["recurring"], p), config.fmt_pct(k["recurring_pct"]))
-    kpi(c3, "Dépenses uniques", config.fmt_amount(k["oneshot"], p), config.fmt_pct(k["oneshot_pct"]))
-
     s = analytics.income_stats(ctx.inc, ctx.exp)
-    c1, c2, c3, c4 = st.columns(4)
-    kpi(c1, "Revenus", config.fmt_amount(s["income"], p))
-    solde_delta = (
-        f"Virements d'épargne : {config.fmt_amount(s['savings_transfers'], p)}"
-        if s["savings_transfers"] > 0 else None
+    p = ctx.private
+
+    rtl = s["remaining_to_live"]
+    rtl_cls = "ok" if rtl > 0 else ("bad" if rtl < 0 else "")
+    rtl_str = config.fmt_amount(rtl, p, signed=True)
+    rate_str = config.fmt_pct(s["savings_rate"]) if s["savings_rate"] is not None else "—"
+
+    st.markdown(
+        f"""
+        <div class="lr-card" style="margin-bottom:12px;">
+          <div style="font-size:0.78rem;font-weight:600;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:6px;">
+            Reste à vivre
+          </div>
+          <div class="lr-hero-value {rtl_cls}">{rtl_str}</div>
+          <div class="muted" style="margin-top:6px;">
+            Revenus {config.fmt_amount(s['income'], p)} · Solde {config.fmt_amount(s['balance'], p, signed=True)} · Épargne {rate_str}
+          </div>
+        </div>
+        <div class="lr-grid">
+          <div class="lr-card">
+            <div style="font-size:0.78rem;font-weight:600;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);">Dépenses</div>
+            <div class="tabular-nums" style="font-size:1.3rem;margin-top:4px;">{config.fmt_amount(k['total'], p)}</div>
+            <div class="muted" style="margin-top:2px;">{k['count']} opérations</div>
+          </div>
+          <div class="lr-card">
+            <div style="font-size:0.78rem;font-weight:600;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);">Abonnements</div>
+            <div class="tabular-nums" style="font-size:1.3rem;margin-top:4px;">{config.fmt_amount(k['recurring'], p)}</div>
+            <div class="muted" style="margin-top:2px;">{config.fmt_pct(k['recurring_pct'])} du total</div>
+          </div>
+          <div class="lr-card">
+            <div style="font-size:0.78rem;font-weight:600;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);">Uniques</div>
+            <div class="tabular-nums" style="font-size:1.3rem;margin-top:4px;">{config.fmt_amount(k['oneshot'], p)}</div>
+            <div class="muted" style="margin-top:2px;">{config.fmt_pct(k['oneshot_pct'])} du total</div>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
-    kpi(c2, "Solde", config.fmt_amount(s["balance"], p, signed=True), solde_delta, help="Revenus - dépenses (hors virements d'épargne)")
-    kpi(c3, "Taux d'épargne",
-        config.fmt_pct(s["savings_rate"]) if s["savings_rate"] is not None else "—",
-        help="Solde / revenus")
-    kpi(c4, "Reste à vivre", config.fmt_amount(s["remaining_to_live"], p, signed=True),
-        help="Revenus - charges fixes : somme disponible pour les dépenses variables")
     if s["income"] == 0:
         st.caption("Aucun revenu (montant positif) sur la période : solde et taux d'épargne non significatifs.")
 
@@ -94,34 +111,32 @@ def render(ctx) -> None:
     if not need_data(ctx):
         return
     _render_kpis(ctx)
-    _render_forecast(ctx)
 
-    st.subheader("Comparaison avec la période précédente")
-    if analytics.has_previous_data(ctx.exp_all, ctx.months):
-        cmp = analytics.compare_periods(ctx.exp_all, ctx.months)
-        reset_id = st.session_state.get("_tx_table_reset", 0)
-        cmp_event = st.dataframe(
-            _comparison_styler(cmp, ctx.private),
-            hide_index=True,
-            width="stretch",
-            key=f"cmp_periods_{reset_id}",
-            on_select="rerun",
-            selection_mode=("single-row", "single-cell"),
-        )
-        row_idx = _selected_row(cmp_event)
-        if row_idx is not None and 0 <= row_idx < len(cmp):
-            raw_cat = cmp.iloc[row_idx]["Catégorie"]
-            if pd.notna(raw_cat) and str(raw_cat) != "Total":
-                navigate_to_category(str(raw_cat))
-        st.caption(
-            "Rouge : hausse des dépenses, vert : baisse. Période précédente = même nombre de mois juste avant la sélection. "
-            "💡 Cliquez sur une catégorie pour ouvrir son détail."
-        )
-    else:
-        st.info("Pas de données pour la période précédente.")
+    with st.expander("Prévision de fin de mois", expanded=False):
+        _render_forecast(ctx)
 
-    left, right = st.columns([1, 2])
-    left.plotly_chart(charts.pie_type(queries.type_breakdown(ctx.exp), ctx.private), width="stretch")
-    right.plotly_chart(
-        charts.bar_monthly(queries.monthly_summary(ctx.exp, ctx.inc), ctx.private), width="stretch"
-    )
+    with st.expander("Comparaison avec la période précédente", expanded=True):
+        if analytics.has_previous_data(ctx.exp_all, ctx.months):
+            cmp = analytics.compare_periods(ctx.exp_all, ctx.months)
+            reset_id = st.session_state.get("_tx_table_reset", 0)
+            cmp_event = st.dataframe(
+                _comparison_styler(cmp, ctx.private),
+                hide_index=True,
+                width="stretch",
+                key=f"cmp_periods_{reset_id}",
+                on_select="rerun",
+                selection_mode=("single-row", "single-cell"),
+            )
+            row_idx = _selected_row(cmp_event)
+            if row_idx is not None and 0 <= row_idx < len(cmp):
+                raw_cat = cmp.iloc[row_idx]["Catégorie"]
+                if pd.notna(raw_cat) and str(raw_cat) != "Total":
+                    navigate_to_category(str(raw_cat))
+            st.caption(
+                "Rouge : hausse des dépenses, vert : baisse. Cliquez sur une catégorie pour ouvrir son détail."
+            )
+        else:
+            st.info("Pas de données pour la période précédente.")
+
+    st.plotly_chart(charts.bar_monthly(queries.monthly_summary(ctx.exp, ctx.inc), ctx.private), width="stretch")
+    st.plotly_chart(charts.pie_type(queries.type_breakdown(ctx.exp), ctx.private), width="stretch")
