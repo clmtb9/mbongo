@@ -565,6 +565,95 @@ body.modal-open {
   gap: 16px;
 }
 
+.lr-modal .lr-card,
+.lr-modal .opt,
+.lr-modal .banner,
+.lr-modal input[type="text"],
+.lr-modal select,
+.lr-modal .lr-select-btn {
+  background: var(--bg);
+}
+
+.lr-select-btn {
+  width: 100%;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-family: inherit;
+  font-size: 0.95rem;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.lr-select-btn:hover {
+  background: var(--card-hover);
+}
+
+.lr-cat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 230px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.lr-cat-opt {
+  width: 100%;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-family: inherit;
+  font-size: 0.92rem;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+.lr-cat-opt:hover {
+  background: var(--card-hover);
+}
+.lr-cat-opt.active {
+  border-color: var(--ok);
+  background: rgba(34, 197, 94, 0.10);
+  font-weight: 600;
+}
+
+.lr-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--muted);
+}
+.lr-badge.ok {
+  color: var(--ok);
+  border-color: rgba(34, 197, 94, 0.32);
+  background: rgba(34, 197, 94, 0.10);
+}
+.lr-badge.bad {
+  color: var(--bad);
+  border-color: rgba(239, 68, 68, 0.32);
+  background: rgba(239, 68, 68, 0.10);
+}
+
 @media (max-width: 560px) {
   .lr-modal-backdrop {
     align-items: flex-end;

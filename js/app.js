@@ -35,6 +35,8 @@ const ICONS = {
   out: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>',
   upload: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>',
   trash: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
+  chevron: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
+  check: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
 };
 
 const state = {
@@ -520,15 +522,10 @@ function renderTransactions() {
         <input type="search" id="tx-search" placeholder="Rechercher (libellé, catégorie, montant…)" value="${esc(
           state.searchQuery
         )}" />
-        <select id="tx-cat-select" aria-label="Filtrer par catégorie">
-          <option value="ALL" ${state.categoryFilter === "ALL" ? "selected" : ""}>Toutes les catégories</option>
-          ${allCats
-            .map(
-              (c) =>
-                `<option value="${esc(c)}" ${state.categoryFilter === c ? "selected" : ""}>${esc(c)}</option>`
-            )
-            .join("")}
-        </select>
+        <button type="button" class="lr-select-btn" id="tx-cat-btn" aria-label="Filtrer par catégorie">
+          <span>${state.categoryFilter === "ALL" ? "Toutes les catégories" : esc(state.categoryFilter)}</span>
+          ${ICONS.chevron}
+        </button>
       </div>
       <div class="lr-period-bar">
         ${[
@@ -856,9 +853,47 @@ function renderSettings() {
           : ""
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v23</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v24</small>
     </section>
   `;
+}
+
+function openCatFilterModal() {
+  const allCats = Array.from(new Set(state.dataset.txs.map((t) => t.category))).sort((a, b) =>
+    a.localeCompare(b, "fr")
+  );
+  const modal = document.getElementById("modal-content");
+  modal.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <h2>Filtrer par catégorie</h2>
+      <button class="btn btn-ghost" id="cat-filter-close" style="padding:4px 8px;">Fermer</button>
+    </div>
+    <div class="lr-cat-list" style="max-height:55vh;">
+      <button type="button" class="lr-cat-opt ${state.categoryFilter === "ALL" ? "active" : ""}" data-pick-filter="ALL">
+        <span>Toutes les catégories</span>
+        ${state.categoryFilter === "ALL" ? ICONS.check : ""}
+      </button>
+      ${allCats
+        .map(
+          (c) => `
+        <button type="button" class="lr-cat-opt ${state.categoryFilter === c ? "active" : ""}" data-pick-filter="${esc(c)}">
+          <span>${esc(c)}</span>
+          ${state.categoryFilter === c ? ICONS.check : ""}
+        </button>
+      `
+        )
+        .join("")}
+    </div>
+  `;
+  openModal();
+  document.getElementById("cat-filter-close").onclick = closeModal;
+  modal.querySelectorAll("[data-pick-filter]").forEach((el) => {
+    el.onclick = () => {
+      state.categoryFilter = el.dataset.pickFilter;
+      closeModal();
+      render();
+    };
+  });
 }
 
 function openTxModal(tx) {
@@ -890,18 +925,28 @@ function openTxModal(tx) {
   const similar = state.dataset.txs.filter((t) => t.norm === tx.norm && t.id !== tx.id);
   const similarTotal = similar.reduce((s, t) => s + Math.abs(t.amount), Math.abs(tx.amount));
   const tagsStr = (tx.tags || []).join(", ");
+  let currentCat = tx.category;
 
   const modal = document.getElementById("modal-content");
   modal.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
-      <div style="min-width:0;">
-        <h2>Détail de l'opération</h2>
-        <div style="font-weight:700;font-size:1.08rem;margin-top:4px;word-break:break-word;">${esc(tx.label)}</div>
-        <small>${esc(tx.catReason || "Classement automatique")}</small>
+      <div style="display:flex;align-items:flex-start;gap:10px;min-width:0;">
+        <span class="item-icon ${tx.flow === "inc" ? "in" : ""}" style="margin-top:2px;">${tx.flow === "inc" ? ICONS.in : ICONS.out}</span>
+        <div style="min-width:0;">
+          <h2>Détail de l'opération</h2>
+          <div style="font-weight:700;font-size:1.08rem;margin-top:3px;word-break:break-word;">${esc(tx.label)}</div>
+          <small>${esc(tx.catReason || "Classement automatique")}</small>
+        </div>
       </div>
-      <div class="tnum ${tx.flow === "inc" ? "ok" : ""}" style="font-size:1.25rem;font-weight:700;flex-shrink:0;">
+      <div class="tnum ${tx.flow === "inc" ? "ok" : "bad"}" style="font-size:1.25rem;font-weight:700;flex-shrink:0;">
         ${esc(fmtAmount(tx.amount, isPriv, tx.flow === "inc"))}
       </div>
+    </div>
+
+    <div style="display:flex;flex-wrap:wrap;gap:6px;">
+      <span class="lr-badge ${tx.flow === "inc" || tx.recurring ? "ok" : ""}">${esc(txType)}</span>
+      <span class="lr-badge">${esc(txNature)}</span>
+      ${tx.refundCat ? `<span class="lr-badge ok">Remb. ${esc(tx.refundCat)}</span>` : ""}
     </div>
 
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
@@ -911,33 +956,47 @@ function openTxModal(tx) {
         <small>${esc(tx.sourceName)}</small>
       </div>
       <div class="lr-card" style="padding:10px 12px;border-radius:14px;">
-        <h2>Type &amp; Nature</h2>
-        <div style="font-weight:600;margin-top:2px;">${esc(txType)}</div>
-        <small>${esc(txNature)}</small>
+        <h2>Occurrences</h2>
+        <div class="tnum" style="font-weight:600;margin-top:2px;">${similar.length + 1}×</div>
+        <small class="tnum">Total ${esc(fmtAmount(similarTotal, isPriv))}</small>
       </div>
     </div>
 
     ${
       sub
-        ? `<div class="banner" style="padding:10px 14px;">
+        ? `<div class="banner" style="padding:10px 14px;border-color:rgba(34,197,94,0.30);">
             <div>
               <div style="font-weight:600;">Abonnement ${esc(sub.cadence.toLowerCase())}</div>
               <small class="tnum">${sub.count}× · Coût annuel ${esc(fmtAmount(sub.annualCost, isPriv))}</small>
             </div>
-            <small class="tnum">${sub.active ? `Prochain : ${esc(sub.nextDate.split("-").reverse().join("/"))}` : "Terminé"}</small>
+            <small class="tnum ${sub.active ? "ok" : ""}" style="font-weight:600;">${sub.active ? `Prochain : ${esc(sub.nextDate.split("-").reverse().join("/"))}` : "Terminé"}</small>
           </div>`
         : ""
     }
 
     <div>
       <h2 style="margin-bottom:6px;">Catégorie</h2>
-      <select id="modal-cat-select">
-        ${cats.map((c) => `<option value="${esc(c)}" ${c === tx.category ? "selected" : ""}>${esc(c)}</option>`).join("")}
-        <option value="__new__">+ Créer une nouvelle catégorie…</option>
-      </select>
-      <div id="modal-new-cat-row" style="display:none;margin-top:8px;gap:8px;">
-        <input type="text" id="modal-new-cat" placeholder="Nom de la nouvelle catégorie" />
-        <button class="btn btn-primary" id="modal-new-cat-btn" type="button" style="flex-shrink:0;">Ajouter</button>
+      <button type="button" class="lr-select-btn" id="modal-cat-btn">
+        <span id="modal-cat-label">${esc(currentCat)}</span>
+        ${ICONS.chevron}
+      </button>
+      <div id="modal-cat-picker" style="display:none;margin-top:8px;">
+        <div class="lr-cat-list" id="modal-cat-list">
+          ${cats
+            .map(
+              (c) => `
+            <button type="button" class="lr-cat-opt ${c === currentCat ? "active" : ""}" data-pick-cat="${esc(c)}">
+              <span>${esc(c)}</span>
+              ${c === currentCat ? ICONS.check : ""}
+            </button>
+          `
+            )
+            .join("")}
+        </div>
+        <div style="display:flex;gap:8px;margin-top:8px;">
+          <input type="text" id="modal-new-cat" placeholder="Nouvelle catégorie…" />
+          <button class="btn btn-primary" id="modal-new-cat-btn" type="button" style="flex-shrink:0;">Créer</button>
+        </div>
       </div>
       ${tx.bankCat ? `<small style="display:block;margin-top:4px;">Catégorie banque : ${esc(tx.bankCat)}</small>` : ""}
     </div>
@@ -973,8 +1032,8 @@ function openTxModal(tx) {
       similar.length
         ? `<div>
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-              <h2>Autres occurrences (${similar.length})</h2>
-              <small class="tnum">Total marchand : ${esc(fmtAmount(similarTotal, isPriv))}</small>
+              <h2>Historique marchand</h2>
+              <small class="tnum">${similar.length} autre${similar.length > 1 ? "s" : ""}</small>
             </div>
             <div class="lr-list" style="max-height:130px;overflow-y:auto;">
               ${similar
@@ -983,7 +1042,7 @@ function openTxModal(tx) {
                   (s) => `
                 <div class="opt" style="padding:8px 10px;">
                   <small class="tnum">${esc(s.date.split("-").reverse().join("/"))}</small>
-                  <small class="tnum" style="font-weight:600;color:var(--text);">${esc(fmtAmount(s.amount, isPriv, s.flow === "inc"))}</small>
+                  <small class="tnum ${s.flow === "inc" ? "ok" : ""}" style="font-weight:600;${s.flow === "exp" ? "color:var(--text);" : ""}">${esc(fmtAmount(s.amount, isPriv, s.flow === "inc"))}</small>
                 </div>
               `
                 )
@@ -1000,8 +1059,10 @@ function openTxModal(tx) {
 
   openModal();
 
-  const catSel = document.getElementById("modal-cat-select");
-  const newCatRow = document.getElementById("modal-new-cat-row");
+  const catBtn = document.getElementById("modal-cat-btn");
+  const catLabel = document.getElementById("modal-cat-label");
+  const catPicker = document.getElementById("modal-cat-picker");
+  const catList = document.getElementById("modal-cat-list");
   const newCatInput = document.getElementById("modal-new-cat");
   const newCatBtn = document.getElementById("modal-new-cat-btn");
   const tagsInput = document.getElementById("modal-tags-input");
@@ -1009,6 +1070,16 @@ function openTxModal(tx) {
   const refundEl = document.getElementById("modal-refund-select");
 
   const applyCategory = (pickedCat) => {
+    currentCat = pickedCat;
+    catLabel.textContent = pickedCat;
+    catPicker.style.display = "none";
+    catList.querySelectorAll("[data-pick-cat]").forEach((el) => {
+      const isAct = el.dataset.pickCat === pickedCat;
+      el.classList.toggle("active", isAct);
+      const oldSvg = el.querySelector("svg");
+      if (oldSvg) oldSvg.remove();
+      if (isAct) el.insertAdjacentHTML("beforeend", ICONS.check);
+    });
     state.prefs.corrections = state.prefs.corrections || {};
     state.prefs.corrections[tx.norm] = pickedCat;
     savePrefs(state.prefs);
@@ -1016,15 +1087,13 @@ function openTxModal(tx) {
     toast(`Catégorie : ${pickedCat}`);
   };
 
-  catSel.onchange = () => {
-    const isNew = catSel.value === "__new__";
-    newCatRow.style.display = isNew ? "flex" : "none";
-    if (isNew) {
-      newCatInput.focus();
-    } else {
-      applyCategory(catSel.value);
-    }
+  catBtn.onclick = () => {
+    catPicker.style.display = catPicker.style.display === "none" ? "block" : "none";
   };
+
+  catList.querySelectorAll("[data-pick-cat]").forEach((el) => {
+    el.onclick = () => applyCategory(el.dataset.pickCat);
+  });
 
   const commitNewCat = () => {
     const typed = newCatInput.value.trim().replace(/\s+/g, " ");
@@ -1039,13 +1108,14 @@ function openTxModal(tx) {
       const ruleKey = tx.flow === "exp" ? "rules" : "incomeRules";
       state.prefs[ruleKey] = state.prefs[ruleKey] || {};
       if (!state.prefs[ruleKey][finalCat]) state.prefs[ruleKey][finalCat] = [];
-      const opt = document.createElement("option");
-      opt.value = finalCat;
-      opt.textContent = finalCat;
-      catSel.insertBefore(opt, catSel.lastElementChild);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "lr-cat-opt";
+      btn.dataset.pickCat = finalCat;
+      btn.innerHTML = `<span>${esc(finalCat)}</span>`;
+      btn.onclick = () => applyCategory(finalCat);
+      catList.appendChild(btn);
     }
-    catSel.value = finalCat;
-    newCatRow.style.display = "none";
     newCatInput.value = "";
     applyCategory(finalCat);
   };
@@ -1121,12 +1191,9 @@ function bindViewEvents() {
     };
   });
 
-  const catSelect = document.getElementById("tx-cat-select");
-  if (catSelect) {
-    catSelect.onchange = (e) => {
-      state.categoryFilter = e.target.value;
-      render();
-    };
+  const catBtn = document.getElementById("tx-cat-btn");
+  if (catBtn) {
+    catBtn.onclick = openCatFilterModal;
   }
 
   document.querySelectorAll("[data-flow]").forEach((el) => {
