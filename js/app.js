@@ -37,7 +37,41 @@ const ICONS = {
   trash: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
   chevron: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
   check: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+  download: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
 };
+
+function isStandalonePWA() {
+  return (
+    window.matchMedia("(display-mode: standalone)").matches ||
+    window.navigator.standalone === true
+  );
+}
+
+async function triggerPWAInstall() {
+  const promptEvt = window.__deferredInstallPrompt;
+  if (!promptEvt) {
+    toast("Utilisez le menu Chrome ⋮ → Ajouter à l'écran d'accueil");
+    return;
+  }
+  promptEvt.prompt();
+  const choice = await promptEvt.userChoice.catch(() => null);
+  window.__deferredInstallPrompt = null;
+  updateInstallUI();
+  if (choice && choice.outcome === "accepted") {
+    toast("Installation de Mbongo lancée");
+  }
+}
+
+function updateInstallUI() {
+  const headerBtn = document.getElementById("btn-install");
+  if (headerBtn) {
+    const canInstall = !!window.__deferredInstallPrompt && !isStandalonePWA();
+    headerBtn.hidden = !canInstall;
+  }
+  if (state.tab === "settings") {
+    render();
+  }
+}
 
 const state = {
   tab: "overview",
@@ -849,8 +883,15 @@ function renderSettings() {
           ? `<button class="btn btn-danger" id="btn-clear-all">Effacer toutes les données</button>`
           : ""
       }
+      ${
+        isStandalonePWA()
+          ? `<small style="text-align:center;display:block;color:var(--ok);">Application installée (mode autonome)</small>`
+          : window.__deferredInstallPrompt
+          ? `<button class="btn btn-primary" id="btn-install-app">Installer l'application (PWA)</button>`
+          : `<small style="text-align:center;display:block;">Pour installer : Chrome Android → menu ⋮ → « Ajouter à l'écran d'accueil » → « Installer » (iOS : Partager → Sur l'écran d'accueil)</small>`
+      }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v24</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v27</small>
     </section>
   `;
 }
@@ -1425,6 +1466,11 @@ function bindViewEvents() {
     };
   }
 
+  const btnInstallApp = document.getElementById("btn-install-app");
+  if (btnInstallApp) {
+    btnInstallApp.onclick = () => triggerPWAInstall();
+  }
+
   const btnUpdateSw = document.getElementById("btn-update-sw");
   if (btnUpdateSw) {
     btnUpdateSw.onclick = async () => {
@@ -1438,10 +1484,15 @@ function bindViewEvents() {
           const regs = await navigator.serviceWorker.getRegistrations();
           await Promise.all(regs.map((r) => r.unregister()));
         }
+        await Promise.all([
+          fetch("./index.html", { cache: "reload" }).catch(() => {}),
+          fetch("./manifest.json?v=27", { cache: "reload" }).catch(() => {}),
+          fetch("./sw.js", { cache: "reload" }).catch(() => {}),
+        ]);
       } catch {
         // ignore and force reload
       }
-      window.location.reload();
+      window.location.replace(`${window.location.pathname}?updated=${Date.now()}`);
     };
   }
 
@@ -1471,7 +1522,21 @@ function render() {
 }
 
 async function init() {
+  if (window.location.search.includes("updated=")) {
+    window.history.replaceState(null, "", window.location.pathname);
+  }
   applyThemeAttr();
+
+  const btnInstall = document.getElementById("btn-install");
+  if (btnInstall) {
+    btnInstall.innerHTML = ICONS.download;
+    btnInstall.onclick = () => triggerPWAInstall();
+  }
+  window.addEventListener("mbongo-install-ready", updateInstallUI);
+  window.addEventListener("mbongo-install-done", () => {
+    toast("Mbongo installée");
+    updateInstallUI();
+  });
 
   document.getElementById("btn-private").onclick = () => {
     state.prefs.private = !state.prefs.private;
@@ -1513,6 +1578,7 @@ async function init() {
 
   state.sources = await getAllSources();
   rebuild();
+  updateInstallUI();
 }
 
 init();

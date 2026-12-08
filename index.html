@@ -9,7 +9,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Mbongo" />
   <title>Mbongo</title>
-  <link rel="manifest" href="./manifest.json" />
+  <link rel="manifest" href="./manifest.json?v=27" />
   <link rel="icon" type="image/png" sizes="48x48" href="./icons/icon-dark-48x48.png" id="app-favicon" />
   <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32x32.png" />
   <link rel="icon" type="image/png" sizes="16x16" href="./favicon-16x16.png" />
@@ -37,6 +37,7 @@
           <span id="status-dot" class="lr-dot bad"></span>
           <span id="status-text" class="lr-status-text">Aucune donnée</span>
         </span>
+        <button id="btn-install" class="btn btn-ghost btn-icon" aria-label="Installer l'application" title="Installer l'application" hidden></button>
         <button id="btn-theme" class="btn btn-ghost btn-icon" aria-label="Changer de thème"></button>
         <button id="btn-private" class="btn btn-ghost btn-icon" aria-label="Mode confidentiel"></button>
         <button id="btn-header-settings" class="btn btn-ghost btn-icon" aria-label="Réglages"></button>
@@ -74,6 +75,17 @@
   <div id="toast" class="lr-toast" role="status" aria-live="polite"></div>
 
   <script>
+    window.__deferredInstallPrompt = null;
+    window.addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault();
+      window.__deferredInstallPrompt = e;
+      window.dispatchEvent(new Event("mbongo-install-ready"));
+    });
+    window.addEventListener("appinstalled", () => {
+      window.__deferredInstallPrompt = null;
+      window.dispatchEvent(new Event("mbongo-install-done"));
+    });
+
     if (navigator.storage && navigator.storage.persist) {
       navigator.storage.persist();
     }
@@ -86,7 +98,10 @@
         }
       });
       window.addEventListener("load", () => {
-        navigator.serviceWorker.register("./sw.js").catch(() => {});
+        navigator.serviceWorker
+          .register("./sw.js", { updateViaCache: "none" })
+          .then((reg) => reg.update().catch(() => {}))
+          .catch(() => {});
       });
     }
   </script>
