@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <style>
-    .bg { fill: #181818; stroke: #27272a; stroke-width: 8; }
+    .bg { fill: #181818; stroke: #27272a; stroke-width: 10; }
     .fg { stroke: #fafafa; }
     .dot { fill: #fafafa; }
     @media (prefers-color-scheme: light) {
@@ -9,15 +9,12 @@
       .dot { fill: #111113; }
     }
   </style>
-  <rect class="bg" x="4" y="4" width="504" height="504" rx="124"/>
-  <g class="fg" fill="none" stroke-width="22" stroke-linecap="round" stroke-linejoin="round">
-    <!-- Billet / carte dépassant en haut -->
-    <path d="M168 178 L286 116 L362 178"/>
-    <path d="M222 178 L284 146 L324 178"/>
-    <!-- Corps du portefeuille -->
-    <path d="M116 178 H368 A28 28 0 0 1 396 206 V344 A28 28 0 0 1 368 372 H138 A28 28 0 0 1 110 344 V184 A22 22 0 0 1 132 162 H168"/>
-    <!-- Fermoir à droite -->
-    <path d="M402 246 H342 A26 26 0 0 0 342 298 H402 A12 12 0 0 0 414 286 V258 A12 12 0 0 0 402 246 Z"/>
+  <rect class="bg" x="5" y="5" width="502" height="502" rx="124"/>
+  <g class="fg" fill="none" stroke-width="28" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M168 178 L286 114 L364 178"/>
+    <path d="M220 178 L284 144 L326 178"/>
+    <path d="M114 178 H368 A28 28 0 0 1 396 206 V346 A28 28 0 0 1 368 374 H136 A28 28 0 0 1 108 346 V184 A22 22 0 0 1 130 162 H168"/>
+    <path d="M402 244 H340 A28 28 0 0 0 340 300 H402 A12 12 0 0 0 414 288 V256 A12 12 0 0 0 402 244 Z"/>
   </g>
-  <circle class="dot" cx="344" cy="272" r="11"/>
+  <circle class="dot" cx="342" cy="272" r="14"/>
 </svg>
