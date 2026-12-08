@@ -281,7 +281,7 @@ function renderOverview() {
   const rateTxt = s.savingsRate !== null ? `${s.savingsRate.toFixed(0)} %` : "—";
   const budgets = state.prefs.budgets || {};
 
-  const upcomingSubs = state.dataset.subscriptions.slice(0, 4);
+  const upcomingSubs = state.dataset.subscriptions.filter((s) => s.active).slice(0, 4);
   const series = monthlySeries(state.dataset.txs);
 
   return `
@@ -460,7 +460,9 @@ function renderTransactions() {
 function renderSubscriptions() {
   const isPriv = !!state.prefs.private;
   const subs = state.dataset.subscriptions;
-  const monthlyTotal = subs.reduce((s, x) => s + (x.monthlyCost ?? x.amount), 0);
+  const activeSubs = subs.filter((x) => x.active);
+  const monthlyTotal = activeSubs.reduce((s, x) => s + (x.monthlyCost ?? x.amount), 0);
+  const annualTotal = activeSubs.reduce((s, x) => s + (x.annualCost ?? x.amount * 12), 0);
 
   return `
     <section class="lr-section">
@@ -468,11 +470,11 @@ function renderSubscriptions() {
         <div class="lr-card">
           <h2>Coût mensuel</h2>
           <div class="lr-card-val">${esc(fmtAmount(monthlyTotal, isPriv))}</div>
-          <small>${subs.length} abonnement${subs.length > 1 ? "s" : ""}</small>
+          <small>${activeSubs.length} actif${activeSubs.length > 1 ? "s" : ""}</small>
         </div>
         <div class="lr-card">
           <h2>Coût annuel</h2>
-          <div class="lr-card-val">${esc(fmtAmount(monthlyTotal * 12, isPriv))}</div>
+          <div class="lr-card-val">${esc(fmtAmount(annualTotal, isPriv))}</div>
           <small>Projection 12 mois</small>
         </div>
       </div>
@@ -487,19 +489,21 @@ function renderSubscriptions() {
             : subs
                 .map(
                   (sub) => `
-              <div class="item" data-sub-norm="${esc(sub.norm)}">
+              <div class="item" data-sub-norm="${esc(sub.norm)}" style="${sub.active ? "" : "opacity:0.55;"}">
                 <div class="item-left">
                   <span class="item-icon">${ICONS.repeat}</span>
                   <div style="min-width:0;">
                     <div class="item-title">${esc(sub.label)}</div>
-                    <small class="tnum">${esc(sub.cadence || "Mensuel")} · ${esc(sub.category)} · Prochain : ${esc(
-                    sub.nextDate.split("-").reverse().join("/")
-                  )}</small>
+                    <small class="tnum">${esc(sub.cadence || "Mensuelle")} · ${esc(sub.category)} · ${
+                    sub.active
+                      ? `Prochain : ${esc(sub.nextDate.split("-").reverse().join("/"))}`
+                      : "Terminé"
+                  }</small>
                   </div>
                 </div>
                 <div class="item-right">
                   <div class="item-amount">${esc(fmtAmount(-sub.amount, isPriv))}</div>
-                  <small>${sub.count}× détecté</small>
+                  <small>${sub.count}×${sub.manual ? " · Manuel" : ""}</small>
                 </div>
               </div>
             `
@@ -591,7 +595,7 @@ function renderSettings() {
           ? `<button class="btn btn-danger" id="btn-clear-all">Effacer toutes les données</button>`
           : ""
       }
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v9</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v10</small>
     </section>
   `;
 }

@@ -72,13 +72,14 @@ export const FIXED_CATEGORIES = new Set(["Logement/Énergie", "Frais bancaires",
 export const SAVINGS_CATEGORY = "Épargne/Virements internes";
 
 export function normalizeLabel(label) {
-  return foldText(label)
-    .replace(/^(carte|cb|paiement cb|prlv|prelevement|sepa|vir|virement)\s+/g, "")
-    .replace(/\b(sepa|ref|mandat|id|ech)\b\s*[:#-]?\s*[a-z0-9-]+/g, "")
-    .replace(/\b\d{2}\/\d{2}(\/\d{2,4})?\b/g, "")
-    .replace(/\b\d{3,}\b/g, "")
-    .replace(/\s+/g, " ")
-    .trim() || foldText(label);
+  const noDates = String(label || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/g, " ");
+  const tokens = noDates.replace(/[^a-z0-9]+/g, " ").trim().split(/\s+/).filter(Boolean);
+  const kept = tokens.filter((t) => !/\d/.test(t));
+  return kept.join(" ") || "(inconnu)";
 }
 
 function makeTxId(row, idx) {
@@ -153,34 +154,135 @@ export function buildDataset(sources, prefs) {
 
   txs.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
 
-  // Détection des abonnements / récurrences sur les dépenses
+const FREQUENCIES = [
+  [10, "Hebdomadaire", 52],
+  [45, "Mensuelle", 12],
+  [75, "Bimestrielle", 6],
+  [135, "Trimestrielle", 4],
+  [240, "Semestrielle", 2],
+  [1e6, "Annuelle", 1],
+];
+
+function estimateFrequency(medianGapDays) {
+  for (const [limit, label, perYear] of FREQUENCIES) {
+    if (medianGapDays <= limit) return { label, perYear };
+  }
+  return { label: "Annuelle", perYear: 1 };
+}
+
+function referenceAmount(amounts) {
+  if (!amounts.length) return 0;
+  const counts = new Map();
+  for (const a of amounts) {
+    const k = Math.round(a * 100) / 100;
+    counts.set(k, (counts.get(k) || 0) + 1);
+  }
+  const sortedCounts = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+  if (sortedCounts[0][1] >= 2 && (sortedCounts.length === 1 || sortedCounts[0][1] > sortedCounts[1][1])) {
+    return sortedCounts[0][0];
+  }
+  const s = [...amounts].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return Math.round((s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2) * 100) / 100;
+}
+
+function addDaysISO(isoDate, days) {
+  const dt = new Date(isoDate + "T00:00:00");
+  dt.setDate(dt.getDate() + Math.round(days));
+  return dt.toISOString().slice(0, 10);
+}
+
+  // Détection des abonnements / prélèvements selon la logique exacte de recurrence.py :
+  // 1) Clustering par (norm, montant) avec tolérance tolPct (5 % par défaut)
+  // 2) Récurrent si >= 2 mois distincts (hors Épargne) et non forcé ponctuel, ou si forcé récurrent
   const recFlags = prefs.recFlags || {};
-  const byNorm = new Map();
-  for (const t of txs) {
-    if (t.flow !== "exp" || t.category === SAVINGS_CATEGORY) continue;
-    if (!byNorm.has(t.norm)) byNorm.set(t.norm, []);
-    byNorm.get(t.norm).push(t);
+  const tol = (prefs.tolPct ?? 5) / 100;
+  const EPS = 0.005;
+
+  const expTxs = txs.filter((t) => t.flow === "exp");
+  const sortedForCluster = [...expTxs].sort((a, b) =>
+    a.norm < b.norm ? -1 : a.norm > b.norm ? 1 : Math.abs(a.amount) - Math.abs(b.amount)
+  );
+
+  let clusterId = 0;
+  let prevNorm = null;
+  let prevAmt = 0;
+  for (const t of sortedForCluster) {
+    const absAmt = Math.abs(t.amount);
+    if (prevNorm === null || t.norm !== prevNorm || absAmt - prevAmt > prevAmt * tol + EPS) {
+      clusterId++;
+    }
+    t._cluster = clusterId;
+    prevNorm = t.norm;
+    prevAmt = absAmt;
   }
 
-  const subscriptions = [];
-  const recurringNorms = new Set();
+  // Regrouper par cluster
+  const clusters = new Map();
+  for (const t of expTxs) {
+    if (!clusters.has(t._cluster)) clusters.set(t._cluster, []);
+    clusters.get(t._cluster).push(t);
+  }
 
-  for (const [norm, list] of byNorm.entries()) {
-    const manual = recFlags[norm];
-    if (manual === false) continue;
+  // Appliquer les marquages manuels (forced_yes regroupe tout le norm en un seul cluster)
+  const forcedYesNorms = new Map();
+  let maxCluster = clusterId;
+  for (const t of expTxs) {
+    const flag = recFlags[t.id] !== undefined ? recFlags[t.id] : recFlags[t.norm];
+    t._flag = flag;
+    if (flag === true) {
+      if (!forcedYesNorms.has(t.norm)) forcedYesNorms.set(t.norm, ++maxCluster);
+      t._cluster = forcedYesNorms.get(t.norm);
+    }
+  }
+
+  // Recalculer la map des clusters après fusion des forced_yes
+  clusters.clear();
+  for (const t of expTxs) {
+    if (!clusters.has(t._cluster)) clusters.set(t._cluster, []);
+    clusters.get(t._cluster).push(t);
+  }
+
+  // Comptage global par norm pour détecter les marchands fréquents (courses, restos…)
+  const normStats = new Map();
+  for (const t of expTxs) {
+    if (!normStats.has(t.norm)) normStats.set(t.norm, { count: 0, months: new Set() });
+    const st = normStats.get(t.norm);
+    st.count++;
+    st.months.add(t.month);
+  }
+
+  const maxDateGlobal = expTxs.length ? expTxs[0].date : new Date().toISOString().slice(0, 10);
+  const maxDateMs = new Date(maxDateGlobal + "T00:00:00").getTime();
+
+  const subscriptions = [];
+
+  for (const list of clusters.values()) {
+    const months = new Set(list.map((t) => t.month));
+    const hasForcedYes = list.some((t) => t._flag === true);
+    const hasForcedNo = list.every((t) => t._flag === false);
+    const isSavings = list.every((t) => t.category === SAVINGS_CATEGORY);
 
     const sortedAsc = [...list].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-    const months = new Set(sortedAsc.map((t) => t.month));
+    const last = sortedAsc[sortedAsc.length - 1];
+    const isPrlv = sortedAsc.some((t) => t.isPrlv);
+    const isFixedCat = FIXED_CATEGORIES.has(last.category);
+    const ns = normStats.get(last.norm);
+    const normOpsPerMonth = ns ? ns.count / Math.max(1, ns.months.size) : 1;
     const amounts = sortedAsc.map((t) => Math.abs(t.amount));
     const avg = amounts.reduce((a, b) => a + b, 0) / amounts.length;
     const maxDev = Math.max(...amounts.map((a) => Math.abs(a - avg) / Math.max(1, avg)));
     const maxAbsDiff = Math.max(...amounts.map((a) => Math.abs(a - avg)));
 
-    const isPrlv = sortedAsc.some((t) => t.isPrlv);
-    const last = sortedAsc[sortedAsc.length - 1];
-    const isFixedCat = FIXED_CATEGORIES.has(last.category);
+    // Éviter les faux positifs (courses, restaurants) qui reviennent plusieurs fois par mois
+    const likelyNonSub = !isPrlv && !isFixedCat && (normOpsPerMonth > 1.4 || (maxDev > 0.05 && maxAbsDiff > 1));
+    const isRecurrent = (months.size >= 2 && !hasForcedNo && !isSavings && !likelyNonSub) || hasForcedYes;
+    if (!isRecurrent) continue;
 
-    // Intervalles en jours entre opérations consécutives
+    for (const t of list) t.recurring = true;
+
+    const refAmt = referenceAmount(amounts);
+
     const gaps = [];
     for (let i = 1; i < sortedAsc.length; i++) {
       const d1 = new Date(sortedAsc[i - 1].date + "T00:00:00");
@@ -190,80 +292,38 @@ export function buildDataset(sources, prefs) {
     }
     gaps.sort((a, b) => a - b);
     const medianGap = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 30;
+    const { label: cadence, perYear } = estimateFrequency(medianGap);
 
-    let cadence = "Mensuel";
-    let periodMonths = 1;
-    let validCadence = false;
-    if (medianGap >= 24 && medianGap <= 37) {
-      cadence = "Mensuel";
-      periodMonths = 1;
-      validCadence = true;
-    } else if (medianGap >= 52 && medianGap <= 68) {
-      cadence = "Bimestriel";
-      periodMonths = 2;
-      validCadence = true;
-    } else if (medianGap >= 80 && medianGap <= 100) {
-      cadence = "Trimestriel";
-      periodMonths = 3;
-      validCadence = true;
-    } else if (medianGap >= 350 && medianGap <= 380) {
-      cadence = "Annuel";
-      periodMonths = 12;
-      validCadence = true;
-    }
+    const lastMs = new Date(last.date + "T00:00:00").getTime();
+    const daysSinceLast = Math.round((maxDateMs - lastMs) / 86400000);
+    const active = daysSinceLast <= Math.max(medianGap * 1.5, 45);
+    const nextDate = addDaysISO(last.date, Math.max(1, medianGap));
 
-    // Rejeter les dépenses fréquentes (courses, resto) qui reviennent plusieurs fois par mois
-    const opsPerMonth = sortedAsc.length / Math.max(1, months.size);
-    const tooFrequent = opsPerMonth > 1.4 && !isPrlv;
-
-    const allMonthsCount = new Set(txs.map((t) => t.month)).size;
-    let isAuto = false;
-    if (allMonthsCount === 1 && isPrlv && sortedAsc.length <= 2) {
-      isAuto = true;
-    } else if (months.size >= 2 && validCadence && !tooFrequent) {
-      if (isPrlv || isFixedCat) {
-        isAuto = maxDev <= 0.25;
-      } else {
-        // Paiement CB hors catégorie fixe : exiger un montant quasi identique (<= 5% ou <= 1 €)
-        isAuto = maxDev <= 0.05 || maxAbsDiff <= 1;
-      }
-    }
-
-    if (manual === true || isAuto) {
-      recurringNorms.add(norm);
-      const nextDate = estimateNextDate(last.date, periodMonths);
-      subscriptions.push({
-        norm,
-        label: last.label,
-        category: last.category,
-        amount: Math.abs(last.amount),
-        monthlyCost: Math.abs(last.amount) / periodMonths,
-        cadence,
-        periodMonths,
-        lastDate: last.date,
-        nextDate,
-        count: sortedAsc.length,
-        monthsCount: months.size,
-      });
-    }
+    subscriptions.push({
+      norm: last.norm,
+      label: last.label,
+      category: last.category,
+      amount: refAmt,
+      annualCost: refAmt * perYear,
+      monthlyCost: (refAmt * perYear) / 12,
+      cadence,
+      medianGap,
+      lastDate: last.date,
+      nextDate,
+      active,
+      count: sortedAsc.length,
+      monthsCount: months.size,
+      manual: hasForcedYes,
+    });
   }
 
-  for (const t of txs) {
-    if (t.flow === "exp" && recurringNorms.has(t.norm)) {
-      t.recurring = true;
-    }
-  }
-
-  subscriptions.sort((a, b) => (a.nextDate < b.nextDate ? -1 : a.nextDate > b.nextDate ? 1 : 0));
+  subscriptions.sort((a, b) => {
+    if (a.active !== b.active) return a.active ? -1 : 1;
+    return a.nextDate < b.nextDate ? -1 : a.nextDate > b.nextDate ? 1 : 0;
+  });
 
   const allMonths = Array.from(new Set(txs.map((t) => t.month))).sort();
   return { txs, subscriptions, allMonths };
-}
-
-function estimateNextDate(isoDate, periodMonths = 1) {
-  const dt = new Date(isoDate + "T00:00:00");
-  dt.setMonth(dt.getMonth() + periodMonths);
-  return dt.toISOString().slice(0, 10);
 }
 
 export function computeSummary(txs, selectedMonth) {
