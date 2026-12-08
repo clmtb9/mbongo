@@ -392,7 +392,7 @@ function renderOverview() {
         ${upcomingSubs
           .map(
             (sub) => `
-          <div class="item" data-goto="subs">
+          <div class="item" data-sub-norm="${esc(sub.norm)}">
             <div class="item-left">
               <span class="item-icon">${ICONS.out}</span>
               <div style="min-width:0;">
@@ -732,11 +732,6 @@ function renderSubscriptions() {
                 .join("")
         }
       </div>
-      ${
-        pool.length
-          ? `<button class="btn btn-secondary" id="btn-export-tx-csv" style="margin-top:4px;">Exporter cette sélection (.csv)</button>`
-          : ""
-      }
     </section>
   `;
 }
@@ -861,7 +856,7 @@ function renderSettings() {
           : ""
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v20</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v21</small>
     </section>
   `;
 }
