@@ -631,7 +631,12 @@ function renderSubscriptions() {
 
 function renderSettings() {
   const theme = state.prefs.theme || "auto";
-  const allCats = Object.keys(DEFAULT_EXPENSE_RULES);
+  const allCats = Array.from(
+    new Set([
+      ...Object.keys(DEFAULT_EXPENSE_RULES),
+      ...Object.keys(state.prefs.rules || {}),
+    ])
+  );
   const budgets = state.prefs.budgets || {};
 
   return `
@@ -710,18 +715,20 @@ function renderSettings() {
           : ""
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v15</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v16</small>
     </section>
   `;
 }
 
 function openTxModal(tx) {
   const isPriv = !!state.prefs.private;
-  const cats = [
-    ...(tx.flow === "exp"
-      ? [...Object.keys(DEFAULT_EXPENSE_RULES), "Autre"]
-      : [...Object.keys(DEFAULT_INCOME_RULES), "Autres revenus"]),
-  ];
+  const customCats = tx.flow === "exp"
+    ? Object.keys(state.prefs.rules || {})
+    : Object.keys(state.prefs.incomeRules || {});
+  const baseCats = tx.flow === "exp"
+    ? [...Object.keys(DEFAULT_EXPENSE_RULES), ...customCats, "Autre"]
+    : [...Object.keys(DEFAULT_INCOME_RULES), ...customCats, "Autres revenus"];
+  const cats = Array.from(new Set([...baseCats, tx.category].filter(Boolean)));
 
   const txType = tx.flow === "inc" ? "Revenu" : tx.recurring ? "Récurrent" : "Ponctuel";
   const isFixed = tx.recurring || tx.category === "Logement/Énergie" || tx.category === "Frais bancaires";
@@ -785,7 +792,9 @@ function openTxModal(tx) {
       <h2 style="margin-bottom:6px;">Catégorie</h2>
       <select id="modal-cat-select">
         ${cats.map((c) => `<option value="${esc(c)}" ${c === tx.category ? "selected" : ""}>${esc(c)}</option>`).join("")}
+        <option value="__new__">+ Créer une nouvelle catégorie…</option>
       </select>
+      <input type="text" id="modal-new-cat" placeholder="Nom de la nouvelle catégorie" style="display:none;margin-top:8px;" />
       ${tx.bankCat ? `<small style="display:block;margin-top:4px;">Catégorie banque : ${esc(tx.bankCat)}</small>` : ""}
     </div>
 
@@ -836,9 +845,32 @@ function openTxModal(tx) {
 
   openModal();
 
+  const catSel = document.getElementById("modal-cat-select");
+  const newCatInput = document.getElementById("modal-new-cat");
+  catSel.onchange = () => {
+    const isNew = catSel.value === "__new__";
+    newCatInput.style.display = isNew ? "block" : "none";
+    if (isNew) newCatInput.focus();
+  };
+
   document.getElementById("modal-close").onclick = closeModal;
   document.getElementById("modal-save").onclick = () => {
-    const pickedCat = document.getElementById("modal-cat-select").value;
+    let pickedCat = catSel.value;
+    if (pickedCat === "__new__") {
+      const typed = newCatInput.value.trim().replace(/\s+/g, " ");
+      if (!typed) {
+        toast("Saisissez un nom de catégorie");
+        newCatInput.focus();
+        return;
+      }
+      const existing = cats.find((c) => c.toLowerCase() === typed.toLowerCase());
+      pickedCat = existing || typed;
+      if (!existing) {
+        const ruleKey = tx.flow === "exp" ? "rules" : "incomeRules";
+        state.prefs[ruleKey] = state.prefs[ruleKey] || {};
+        if (!state.prefs[ruleKey][pickedCat]) state.prefs[ruleKey][pickedCat] = [];
+      }
+    }
     if (pickedCat !== tx.category) {
       state.prefs.corrections = state.prefs.corrections || {};
       state.prefs.corrections[tx.norm] = pickedCat;
