@@ -407,12 +407,14 @@ function renderTransactions() {
 
   const q = state.searchQuery.trim().toLowerCase();
   if (q) {
+    const qTag = q.startsWith("#") ? q.slice(1) : q;
     pool = pool.filter(
       (t) =>
         t.label.toLowerCase().includes(q) ||
         t.category.toLowerCase().includes(q) ||
         t.date.includes(q) ||
-        t.amount.toFixed(2).includes(q)
+        t.amount.toFixed(2).includes(q) ||
+        (t.tags && t.tags.some((tg) => tg.toLowerCase().includes(qTag)))
     );
   }
 
@@ -696,7 +698,7 @@ function renderSettings() {
           ? `<button class="btn btn-danger" id="btn-clear-all">Effacer toutes les données</button>`
           : ""
       }
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v12</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v13</small>
     </section>
   `;
 }
@@ -709,24 +711,75 @@ function openTxModal(tx) {
       : [...Object.keys(DEFAULT_INCOME_RULES), "Autres revenus"]),
   ];
 
+  const txType = tx.flow === "inc" ? "Revenu" : tx.recurring ? "Récurrent" : "Ponctuel";
+  const isFixed = tx.recurring || tx.category === "Logement/Énergie" || tx.category === "Frais bancaires";
+  const txNature =
+    tx.flow === "inc"
+      ? "Entrée"
+      : tx.category === "Épargne/Virements internes"
+      ? "Épargne / Interne"
+      : isFixed
+      ? "Charge fixe"
+      : "Dépense variable";
+
+  const sub = tx.flow === "exp"
+    ? state.dataset.subscriptions.find((s) => s.norm === tx.norm && s.active) ||
+      state.dataset.subscriptions.find((s) => s.norm === tx.norm)
+    : null;
+
+  const similar = state.dataset.txs.filter((t) => t.norm === tx.norm && t.id !== tx.id);
+  const similarTotal = similar.reduce((s, t) => s + Math.abs(t.amount), Math.abs(tx.amount));
+  const tagsStr = (tx.tags || []).join(", ");
+
   const modal = document.getElementById("modal-content");
   modal.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
       <div style="min-width:0;">
         <h2>Détail de l'opération</h2>
-        <div style="font-weight:700;font-size:1.1rem;margin-top:4px;word-break:break-word;">${esc(tx.label)}</div>
-        <small class="tnum">${esc(tx.date.split("-").reverse().join("/"))} · ${esc(tx.sourceName)}</small>
+        <div style="font-weight:700;font-size:1.08rem;margin-top:4px;word-break:break-word;">${esc(tx.label)}</div>
+        <small>${esc(tx.catReason || "Classement automatique")}${tx.ref ? ` · Réf ${esc(tx.ref)}` : ""}</small>
       </div>
       <div class="tnum ${tx.flow === "inc" ? "ok" : ""}" style="font-size:1.25rem;font-weight:700;flex-shrink:0;">
         ${esc(fmtAmount(tx.amount, isPriv, tx.flow === "inc"))}
       </div>
     </div>
 
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <div class="lr-card" style="padding:10px 12px;border-radius:14px;">
+        <h2>Date</h2>
+        <div class="tnum" style="font-weight:600;margin-top:2px;">${esc(tx.date.split("-").reverse().join("/"))}</div>
+        <small>${esc(tx.sourceName)}</small>
+      </div>
+      <div class="lr-card" style="padding:10px 12px;border-radius:14px;">
+        <h2>Type &amp; Nature</h2>
+        <div style="font-weight:600;margin-top:2px;">${esc(txType)}</div>
+        <small>${esc(txNature)}</small>
+      </div>
+    </div>
+
+    ${
+      sub
+        ? `<div class="banner" style="padding:10px 14px;">
+            <div>
+              <div style="font-weight:600;">Abonnement ${esc(sub.cadence.toLowerCase())}</div>
+              <small class="tnum">${sub.count}× · Coût annuel ${esc(fmtAmount(sub.annualCost, isPriv))}</small>
+            </div>
+            <small class="tnum">${sub.active ? `Prochain : ${esc(sub.nextDate.split("-").reverse().join("/"))}` : "Terminé"}</small>
+          </div>`
+        : ""
+    }
+
     <div>
       <h2 style="margin-bottom:6px;">Catégorie</h2>
       <select id="modal-cat-select">
         ${cats.map((c) => `<option value="${esc(c)}" ${c === tx.category ? "selected" : ""}>${esc(c)}</option>`).join("")}
       </select>
+      ${tx.bankCat ? `<small style="display:block;margin-top:4px;">Catégorie banque : ${esc(tx.bankCat)}</small>` : ""}
+    </div>
+
+    <div>
+      <h2 style="margin-bottom:6px;">Tags</h2>
+      <input type="text" id="modal-tags-input" placeholder="ex. vacances, pro (séparés par virgule)" value="${esc(tagsStr)}" />
     </div>
 
     ${
@@ -736,6 +789,30 @@ function openTxModal(tx) {
         <span>Marquer comme abonnement récurrent</span>
         <input type="checkbox" id="modal-rec-toggle" ${tx.recurring ? "checked" : ""} style="width:18px;height:18px;" />
       </div>`
+        : ""
+    }
+
+    ${
+      similar.length
+        ? `<div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <h2>Autres occurrences (${similar.length})</h2>
+              <small class="tnum">Total marchand : ${esc(fmtAmount(similarTotal, isPriv))}</small>
+            </div>
+            <div class="lr-list" style="max-height:130px;overflow-y:auto;">
+              ${similar
+                .slice(0, 6)
+                .map(
+                  (s) => `
+                <div class="opt" style="padding:8px 10px;">
+                  <small class="tnum">${esc(s.date.split("-").reverse().join("/"))}</small>
+                  <small class="tnum" style="font-weight:600;color:var(--text);">${esc(fmtAmount(s.amount, isPriv, s.flow === "inc"))}</small>
+                </div>
+              `
+                )
+                .join("")}
+            </div>
+          </div>`
         : ""
     }
 
@@ -751,11 +828,22 @@ function openTxModal(tx) {
   document.getElementById("modal-close").onclick = () => backdrop.classList.remove("open");
   document.getElementById("modal-save").onclick = () => {
     const pickedCat = document.getElementById("modal-cat-select").value;
-    state.prefs.corrections = state.prefs.corrections || {};
-    state.prefs.corrections[tx.norm] = pickedCat;
+    if (pickedCat !== tx.category) {
+      state.prefs.corrections = state.prefs.corrections || {};
+      state.prefs.corrections[tx.norm] = pickedCat;
+    }
+
+    const rawTags = document.getElementById("modal-tags-input").value;
+    const parsedTags = rawTags
+      .split(",")
+      .map((s) => s.trim().replace(/^#/, ""))
+      .filter(Boolean);
+    state.prefs.tags = state.prefs.tags || {};
+    if (parsedTags.length) state.prefs.tags[tx.norm] = parsedTags;
+    else delete state.prefs.tags[tx.norm];
 
     const recEl = document.getElementById("modal-rec-toggle");
-    if (recEl) {
+    if (recEl && recEl.checked !== tx.recurring) {
       state.prefs.recFlags = state.prefs.recFlags || {};
       state.prefs.recFlags[tx.norm] = recEl.checked;
     }

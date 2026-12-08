@@ -89,24 +89,28 @@ function makeTxId(row, idx) {
 
 function categorizeRow(norm, amount, bankCat, tid, prefs) {
   const corrections = prefs.corrections || {};
-  if (corrections[tid]) return corrections[tid];
-  if (corrections[norm]) return corrections[norm];
+  if (corrections[tid]) return { category: corrections[tid], catReason: "Correction manuelle (cette opération)" };
+  if (corrections[norm]) return { category: corrections[norm], catReason: "Correction manuelle (libellé)" };
 
   const rules = amount < 0
     ? { ...DEFAULT_EXPENSE_RULES, ...(prefs.rules || {}) }
     : { ...DEFAULT_INCOME_RULES, ...(prefs.incomeRules || {}) };
 
   for (const [cat, keywords] of Object.entries(rules)) {
-    if (keywords.some((kw) => kw && norm.includes(foldText(kw)))) {
-      return cat;
+    const matched = keywords.find((kw) => kw && norm.includes(foldText(kw)));
+    if (matched) {
+      return { category: cat, catReason: `Règle « ${matched} »` };
     }
   }
   if (bankCat) {
     const bc = foldText(bankCat);
     const match = Object.keys(rules).find((c) => foldText(c).includes(bc) || bc.includes(foldText(c)));
-    if (match) return match;
+    if (match) return { category: match, catReason: `Catégorie banque « ${bankCat} »` };
   }
-  return amount < 0 ? "Autre" : "Autres revenus";
+  return {
+    category: amount < 0 ? "Autre" : "Autres revenus",
+    catReason: "Catégorie par défaut",
+  };
 }
 
 export function buildDataset(sources, prefs) {
@@ -132,7 +136,8 @@ export function buildDataset(sources, prefs) {
       if (!r.ref && seen.has(tid)) continue;
       seen.add(tid);
 
-      const category = categorizeRow(norm, r.amount, r.bankCat, tid, prefs);
+      const { category, catReason } = categorizeRow(norm, r.amount, r.bankCat, tid, prefs);
+      const tags = (prefs.tags && (prefs.tags[tid] || prefs.tags[norm])) || [];
       const month = r.date.slice(0, 7);
       txs.push({
         id: tid,
@@ -143,6 +148,8 @@ export function buildDataset(sources, prefs) {
         amount: r.amount,
         flow: r.amount < 0 ? "exp" : "inc",
         category,
+        catReason,
+        tags,
         bankCat: r.bankCat || "",
         ref: r.ref || "",
         isPrlv: /\b(prlv|prelevement|sepa|abonnement|abo|echeance)\b/i.test(foldText(r.label)),
