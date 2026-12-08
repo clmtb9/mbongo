@@ -698,7 +698,8 @@ function renderSettings() {
           ? `<button class="btn btn-danger" id="btn-clear-all">Effacer toutes les données</button>`
           : ""
       }
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v13</small>
+      <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v14</small>
     </section>
   `;
 }
@@ -1034,6 +1035,26 @@ function bindViewEvents() {
       } catch (err) {
         toast(err.message || "Sauvegarde invalide");
       }
+    };
+  }
+
+  const btnUpdateSw = document.getElementById("btn-update-sw");
+  if (btnUpdateSw) {
+    btnUpdateSw.onclick = async () => {
+      toast("Mise à jour du cache…");
+      try {
+        if ("caches" in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+        if ("serviceWorker" in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((r) => r.unregister()));
+        }
+      } catch {
+        // ignore and force reload
+      }
+      window.location.reload();
     };
   }
 
