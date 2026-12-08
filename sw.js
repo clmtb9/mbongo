@@ -1,5 +1,6 @@
 // Service Worker PWA pour Mbongo (cache des ressources applicatives, données 100 % locales en IndexedDB)
-const CACHE_NAME = "mbongo-pwa-v2";
+const CACHE_NAME = "mbongo-pwa-v3";
+const RUNTIME_CACHE = "mbongo-runtime-v3";
 const APP_ASSETS = [
   "./",
   "./index.html",
@@ -37,30 +38,55 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
+  const keep = new Set([CACHE_NAME, RUNTIME_CACHE]);
   event.waitUntil(
     caches.keys().then((keys) =>
       Promise.all(
-        keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))
+        keys.filter((k) => !keep.has(k)).map((k) => caches.delete(k))
       )
     )
   );
   self.clients.claim();
 });
 
-// Stratégie Network-First pour les fichiers Python (pour toujours avoir la dernière version en ligne,
-// avec repli hors-ligne sur le cache du téléphone/PC).
+// Cache-First pour les CDN/wheels/WASM (Stlite, Pyodide, PyPI) : démarrage rapide sans re-télécharger 40+ Mo.
+// Stale-While-Revalidate pour les fichiers locaux de l'app : ouverture instantanée + mise à jour en arrière-plan.
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
+  const url = new URL(event.request.url);
+  const isSameOrigin = url.origin === self.location.origin;
+
+  if (!isSameOrigin) {
+    event.respondWith(
+      caches.open(RUNTIME_CACHE).then((cache) =>
+        cache.match(event.request).then((cached) => {
+          if (cached) return cached;
+          return fetch(event.request).then((response) => {
+            if (response && (response.status === 200 || response.type === "opaque")) {
+              cache.put(event.request, response.clone());
+            }
+            return response;
+          });
+        })
+      )
+    );
+    return;
+  }
+
   event.respondWith(
-    fetch(event.request)
-      .then((response) => {
-        if (response && response.status === 200) {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-        }
-        return response;
+    caches.open(CACHE_NAME).then((cache) =>
+      cache.match(event.request).then((cached) => {
+        const networkFetch = fetch(event.request)
+          .then((response) => {
+            if (response && response.status === 200) {
+              cache.put(event.request, response.clone());
+            }
+            return response;
+          })
+          .catch(() => cached);
+        return cached || networkFetch;
       })
-      .catch(() => caches.match(event.request))
+    )
   );
 });
 
