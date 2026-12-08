@@ -44,6 +44,9 @@ const state = {
   searchQuery: "",
   flowFilter: "ALL",
   categoryFilter: "ALL",
+  subsSubTab: "list",
+  simInclHousing: false,
+  simChecked: new Set(),
 };
 
 function esc(str) {
@@ -484,7 +487,85 @@ function renderSubscriptions() {
   const monthlyTotal = activeSubs.reduce((s, x) => s + (x.monthlyCost ?? x.amount), 0);
   const annualTotal = activeSubs.reduce((s, x) => s + (x.annualCost ?? x.amount * 12), 0);
 
+  const subTabsHtml = `
+    <div class="lr-period-bar">
+      <button class="lr-chip ${state.subsSubTab === "list" ? "active" : ""}" data-subs-tab="list">Échéancier</button>
+      <button class="lr-chip ${state.subsSubTab === "sim" ? "active" : ""}" data-subs-tab="sim">Simulateur d'économies</button>
+    </div>
+  `;
+
+  if (state.subsSubTab === "sim") {
+    const pool = state.simInclHousing
+      ? activeSubs
+      : activeSubs.filter((x) => x.category !== "Logement/Énergie");
+    const subKey = (x) => `${x.norm}|${x.amount}`;
+    const chosen = pool.filter((x) => state.simChecked.has(subKey(x)));
+    const savedAnnual = chosen.reduce((s, x) => s + (x.annualCost ?? x.amount * 12), 0);
+    const poolAnnual = pool.reduce((s, x) => s + (x.annualCost ?? x.amount * 12), 0);
+    const savedPct = poolAnnual > 0 ? Math.round((savedAnnual / poolAnnual) * 100) : 0;
+
+    return `
+      ${subTabsHtml}
+      <section class="lr-section">
+        <small>Cochez les abonnements à résilier ou renégocier pour mesurer l'impact immédiat.</small>
+        <div class="lr-grid">
+          <div class="lr-card">
+            <h2>Économie / mois</h2>
+            <div class="lr-card-val ${savedAnnual > 0 ? "ok" : ""}">${esc(fmtAmount(savedAnnual / 12, isPriv))}</div>
+            <small>${chosen.length} coché${chosen.length > 1 ? "s" : ""}</small>
+          </div>
+          <div class="lr-card">
+            <h2>Économie / an</h2>
+            <div class="lr-card-val ${savedAnnual > 0 ? "ok" : ""}">${esc(fmtAmount(savedAnnual, isPriv))}</div>
+            <small>${savedPct} % des abonnements</small>
+          </div>
+          <div class="lr-card">
+            <h2>Gain sur 3 ans</h2>
+            <div class="lr-card-val ${savedAnnual > 0 ? "ok" : ""}">${esc(fmtAmount(savedAnnual * 3, isPriv))}</div>
+            <small>Projection 36 mois</small>
+          </div>
+        </div>
+      </section>
+
+      <section class="lr-section">
+        <div class="opt">
+          <span>Inclure « Logement/Énergie »</span>
+          <input type="checkbox" id="sim-incl-housing" ${state.simInclHousing ? "checked" : ""} style="width:18px;height:18px;" />
+        </div>
+
+        <div class="lr-list">
+          ${
+            pool.length === 0
+              ? `<div class="banner"><small>Aucun abonnement actif dans cette sélection.</small></div>`
+              : pool
+                  .map((sub) => {
+                    const k = subKey(sub);
+                    const checked = state.simChecked.has(k);
+                    return `
+                      <div class="item" data-sim-toggle="${esc(k)}">
+                        <div class="item-left">
+                          <input type="checkbox" ${checked ? "checked" : ""} style="width:18px;height:18px;pointer-events:none;flex-shrink:0;" />
+                          <div style="min-width:0;">
+                            <div class="item-title">${esc(sub.label)}</div>
+                            <small class="tnum">${esc(sub.cadence || "Mensuelle")} · ${esc(sub.category)}</small>
+                          </div>
+                        </div>
+                        <div class="item-right">
+                          <div class="item-amount ${checked ? "ok" : ""}">${esc(fmtAmount(sub.annualCost ?? sub.amount * 12, isPriv))}/an</div>
+                          <small class="tnum">${esc(fmtAmount(sub.amount, isPriv))}</small>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join("")
+          }
+        </div>
+      </section>
+    `;
+  }
+
   return `
+    ${subTabsHtml}
     <section class="lr-section">
       <div class="lr-grid">
         <div class="lr-card">
@@ -615,7 +696,7 @@ function renderSettings() {
           ? `<button class="btn btn-danger" id="btn-clear-all">Effacer toutes les données</button>`
           : ""
       }
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v11</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v12</small>
     </section>
   `;
 }
@@ -744,6 +825,30 @@ function bindViewEvents() {
     el.onclick = () => {
       const tx = state.dataset.txs.find((t) => t.id === el.dataset.txId);
       if (tx) openTxModal(tx);
+    };
+  });
+
+  document.querySelectorAll("[data-subs-tab]").forEach((el) => {
+    el.onclick = () => {
+      state.subsSubTab = el.dataset.subsTab;
+      render();
+    };
+  });
+
+  const simHousing = document.getElementById("sim-incl-housing");
+  if (simHousing) {
+    simHousing.onchange = (e) => {
+      state.simInclHousing = e.target.checked;
+      render();
+    };
+  }
+
+  document.querySelectorAll("[data-sim-toggle]").forEach((el) => {
+    el.onclick = () => {
+      const k = el.dataset.simToggle;
+      if (state.simChecked.has(k)) state.simChecked.delete(k);
+      else state.simChecked.add(k);
+      render();
     };
   });
 
