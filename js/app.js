@@ -715,7 +715,7 @@ function renderSettings() {
           : ""
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v16</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v17</small>
     </section>
   `;
 }
