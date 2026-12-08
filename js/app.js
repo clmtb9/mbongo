@@ -57,6 +57,18 @@ function esc(str) {
     .replace(/"/g, "&quot;");
 }
 
+function openModal() {
+  document.getElementById("modal-backdrop").classList.add("open");
+  document.documentElement.classList.add("modal-open");
+  document.body.classList.add("modal-open");
+}
+
+function closeModal() {
+  document.getElementById("modal-backdrop").classList.remove("open");
+  document.documentElement.classList.remove("modal-open");
+  document.body.classList.remove("modal-open");
+}
+
 function toast(msg) {
   const el = document.getElementById("toast");
   el.textContent = msg;
@@ -180,10 +192,9 @@ function openMappingModal(buffer, id, fileName, headers, guess) {
   document.getElementById("map-debit").value = String(guess.debitIdx ?? -1);
   document.getElementById("map-credit").value = String(guess.creditIdx ?? -1);
 
-  const backdrop = document.getElementById("modal-backdrop");
-  backdrop.classList.add("open");
+  openModal();
 
-  document.getElementById("map-cancel").onclick = () => backdrop.classList.remove("open");
+  document.getElementById("map-cancel").onclick = closeModal;
   document.getElementById("map-import").onclick = async () => {
     const amountIdx = Number(document.getElementById("map-amount").value);
     const debitIdx = Number(document.getElementById("map-debit").value);
@@ -201,7 +212,7 @@ function openMappingModal(buffer, id, fileName, headers, guess) {
     try {
       const { rows } = parseBankCSV(buffer, fileName, custom);
       await saveSource({ id, name: fileName, importedAt: new Date().toISOString(), rows });
-      backdrop.classList.remove("open");
+      closeModal();
       state.sources = await getAllSources();
       state._userPickedAll = false;
       rebuild();
@@ -699,7 +710,7 @@ function renderSettings() {
           : ""
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v14</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v15</small>
     </section>
   `;
 }
@@ -823,10 +834,9 @@ function openTxModal(tx) {
     </div>
   `;
 
-  const backdrop = document.getElementById("modal-backdrop");
-  backdrop.classList.add("open");
+  openModal();
 
-  document.getElementById("modal-close").onclick = () => backdrop.classList.remove("open");
+  document.getElementById("modal-close").onclick = closeModal;
   document.getElementById("modal-save").onclick = () => {
     const pickedCat = document.getElementById("modal-cat-select").value;
     if (pickedCat !== tx.category) {
@@ -849,7 +859,7 @@ function openTxModal(tx) {
       state.prefs.recFlags[tx.norm] = recEl.checked;
     }
     savePrefs(state.prefs);
-    backdrop.classList.remove("open");
+    closeModal();
     rebuild();
     toast("Opération mise à jour");
   };
@@ -1115,7 +1125,7 @@ async function init() {
   });
 
   document.getElementById("modal-backdrop").onclick = (e) => {
-    if (e.target.id === "modal-backdrop") e.target.classList.remove("open");
+    if (e.target.id === "modal-backdrop") closeModal();
   };
 
   document.getElementById("nav-icon-home").innerHTML = ICONS.home;

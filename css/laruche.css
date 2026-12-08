@@ -479,6 +479,12 @@ input:focus, select:focus, textarea:focus {
   background: var(--card-hover);
 }
 
+html.modal-open,
+body.modal-open {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 /* Modale & Bottom-sheet (24px) */
 .lr-modal-backdrop {
   position: fixed;
@@ -490,6 +496,7 @@ input:focus, select:focus, textarea:focus {
   align-items: center;
   justify-content: center;
   padding: 16px;
+  overscroll-behavior: contain;
 }
 .lr-modal-backdrop.open {
   display: flex;
@@ -503,6 +510,8 @@ input:focus, select:focus, textarea:focus {
   max-width: 480px;
   max-height: 88vh;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 20px;
   display: flex;
   flex-direction: column;
