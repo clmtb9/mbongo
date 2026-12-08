@@ -1,9 +1,13 @@
-const CACHE_NAME = "mbongo-pwa-v24";
+const CACHE_NAME = "mbongo-pwa-v25";
 const ASSETS = [
   "./",
   "./index.html",
   "./manifest.json",
   "./icon.svg",
+  "./icon-192.png",
+  "./icon-512.png",
+  "./icon-maskable-512.png",
+  "./apple-touch-icon.png",
   "./css/laruche.css",
   "./js/app.js",
   "./js/store.js",
@@ -29,7 +33,7 @@ self.addEventListener("activate", (event) => {
 
 // Stale-While-Revalidate : ouverture instantanée (< 50 ms) + mise à jour silencieuse
 self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET") return;
+  if (event.request.method !== "GET" || !event.request.url.startsWith("http")) return;
   event.respondWith(
     caches.open(CACHE_NAME).then((cache) =>
       cache.match(event.request).then((cached) => {
