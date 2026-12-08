@@ -186,7 +186,7 @@ function renderOverview() {
           ${ICONS.upload}
           <div style="font-weight:600;">Déposer ou choisir un CSV bancaire</div>
           <small>100 % local sur votre appareil · Aucun serveur</small>
-          <input type="file" multiple id="empty-file-input" style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none;" />
+          <input type="file" accept="*/*" multiple id="empty-file-input" style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none;" />
         </div>
       </section>
     `;
@@ -440,7 +440,7 @@ function renderSettings() {
         ${ICONS.upload}
         <div style="font-weight:600;">Ajouter des relevés bancaires (.csv)</div>
         <small>Détection automatique UTF-8 / Windows-1252, séparateur et colonnes</small>
-        <input type="file" multiple id="settings-file-input" style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none;" />
+        <input type="file" accept="*/*" multiple id="settings-file-input" style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none;" />
       </div>
 
       ${
@@ -508,6 +508,7 @@ function renderSettings() {
           ? `<button class="btn btn-danger" id="btn-clear-all">Effacer toutes les données</button>`
           : ""
       }
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v7</small>
     </section>
   `;
 }
