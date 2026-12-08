@@ -330,7 +330,99 @@ function addDaysISO(isoDate, days) {
   });
 
   const allMonths = Array.from(new Set(txs.map((t) => t.month))).sort();
-  return { txs, subscriptions, allMonths };
+  const priceIncreases = detectPriceIncreases(subscriptions);
+  return { txs, subscriptions, priceIncreases, allMonths };
+}
+
+function detectPriceIncreases(subscriptions) {
+  const byNorm = new Map();
+  for (const s of subscriptions) {
+    if (!byNorm.has(s.norm)) byNorm.set(s.norm, []);
+    byNorm.get(s.norm).push(s);
+  }
+  const increases = [];
+  for (const list of byNorm.values()) {
+    if (list.length < 2) continue;
+    const sorted = [...list].sort((a, b) => (a.lastDate < b.lastDate ? -1 : 1));
+    const prev = sorted[sorted.length - 2];
+    const curr = sorted[sorted.length - 1];
+    if (curr.amount > prev.amount * 1.02 && curr.amount - prev.amount >= 0.5) {
+      increases.push({
+        norm: curr.norm,
+        label: curr.label,
+        oldAmount: prev.amount,
+        newAmount: curr.amount,
+        pct: ((curr.amount / prev.amount) - 1) * 100,
+      });
+    }
+  }
+  return increases.sort((a, b) => b.pct - a.pct);
+}
+
+export function detectUnusualExpenses(txs, selectedMonth, stdMult = 2) {
+  const expAll = txs.filter((t) => t.flow === "exp" && t.category !== SAVINGS_CATEGORY);
+  const stats = new Map();
+  for (const t of expAll) {
+    if (!stats.has(t.category)) stats.set(t.category, []);
+    stats.get(t.category).push(Math.abs(t.amount));
+  }
+  const thresholds = new Map();
+  for (const [cat, vals] of stats.entries()) {
+    if (vals.length < 4) continue;
+    const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+    const variance = vals.reduce((a, v) => a + (v - mean) ** 2, 0) / vals.length;
+    const std = Math.sqrt(variance);
+    if (std > 0) thresholds.set(cat, mean + stdMult * std);
+  }
+  const scoped = selectedMonth === "ALL" ? expAll : expAll.filter((t) => t.month === selectedMonth);
+  return scoped
+    .filter((t) => {
+      const lim = thresholds.get(t.category);
+      return lim !== undefined && Math.abs(t.amount) > lim && Math.abs(t.amount) > 20;
+    })
+    .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount))
+    .slice(0, 5);
+}
+
+export function computeForecast(txs, subscriptions, month) {
+  if (!month || month === "ALL") return null;
+  const monthTxs = txs.filter((t) => t.month === month);
+  if (!monthTxs.length) return null;
+
+  const [y, m] = month.split("-").map(Number);
+  const daysInMonth = new Date(y, m, 0).getDate();
+  const maxDay = Math.max(...monthTxs.map((t) => Number(t.date.slice(8, 10))));
+  const elapsed = Math.max(1, maxDay);
+  const remaining = Math.max(0, daysInMonth - elapsed);
+
+  const exp = monthTxs.filter((t) => t.flow === "exp" && t.category !== SAVINGS_CATEGORY);
+  const inc = monthTxs.filter((t) => t.flow === "inc");
+  const totalInc = inc.reduce((s, t) => s + t.amount, 0);
+
+  const paidNorms = new Set(exp.filter((t) => t.recurring).map((t) => t.norm));
+  const fixedPaid = exp.filter((t) => t.recurring || FIXED_CATEGORIES.has(t.category)).reduce((s, t) => s + Math.abs(t.amount), 0);
+  const varPaid = exp.filter((t) => !t.recurring && !FIXED_CATEGORIES.has(t.category)).reduce((s, t) => s + Math.abs(t.amount), 0);
+
+  // Charges fixes mensuelles actives non encore prélevées ce mois-ci
+  const fixedPending = subscriptions
+    .filter((s) => s.active && (s.cadence === "Mensuelle" || s.cadence === "Hebdomadaire") && !paidNorms.has(s.norm))
+    .reduce((sum, s) => sum + s.amount, 0);
+
+  const dailyRate = varPaid / elapsed;
+  const varProjected = varPaid + dailyRate * remaining;
+  const projectedTotal = fixedPaid + fixedPending + varProjected;
+  const projectedBalance = totalInc > 0 ? totalInc - projectedTotal : null;
+
+  return {
+    month,
+    elapsed,
+    remaining,
+    fixedPending,
+    dailyRate,
+    varProjected,
+    projectedTotal,
+    projectedBalance,
+  };
 }
 
 export function computeSummary(txs, selectedMonth) {

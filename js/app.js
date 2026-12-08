@@ -11,9 +11,11 @@ import {
 import { hashBuffer, parseBankCSV } from "./csv.js";
 import {
   buildDataset,
+  computeForecast,
   computeSummary,
   DEFAULT_EXPENSE_RULES,
   DEFAULT_INCOME_RULES,
+  detectUnusualExpenses,
   fmtAmount,
   fmtMonthLabel,
   monthlySeries,
@@ -298,6 +300,11 @@ function renderOverview() {
 
   const upcomingSubs = state.dataset.subscriptions.filter((s) => s.active).slice(0, 4);
   const series = monthlySeries(state.dataset.txs);
+  const latestMonth = state.dataset.allMonths[state.dataset.allMonths.length - 1];
+  const forecast = state.selectedMonth === latestMonth
+    ? computeForecast(state.dataset.txs, state.dataset.subscriptions, latestMonth)
+    : null;
+  const unusual = detectUnusualExpenses(state.dataset.txs, state.selectedMonth);
 
   return `
     ${renderPeriodBar()}
@@ -310,6 +317,28 @@ function renderOverview() {
     fmtAmount(s.balance, isPriv, true)
   )} · Épargne ${esc(rateTxt)}</small>
       </div>
+
+      ${
+        forecast
+          ? `<details class="banner" style="display:block;cursor:pointer;">
+              <summary style="display:flex;justify-content:space-between;align-items:center;list-style:none;font-size:0.84rem;color:var(--muted);">
+                <span>Prévision fin de mois (${esc(fmtMonthLabel(forecast.month))})</span>
+                <span class="tnum ${forecast.projectedBalance !== null && forecast.projectedBalance < 0 ? "bad" : ""}" style="font-weight:600;color:var(--text);">
+                  ${
+                    forecast.projectedBalance !== null
+                      ? esc(fmtAmount(forecast.projectedBalance, isPriv, true))
+                      : esc(fmtAmount(forecast.projectedTotal, isPriv))
+                  }
+                </span>
+              </summary>
+              <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:4px;">
+                <div style="display:flex;justify-content:space-between;"><small>Charges fixes attendues</small><small class="tnum">${esc(fmtAmount(forecast.fixedPending, isPriv))}</small></div>
+                <div style="display:flex;justify-content:space-between;"><small>Variables projetées (${esc(fmtAmount(forecast.dailyRate, isPriv))}/j · ${forecast.remaining} j)</small><small class="tnum">${esc(fmtAmount(forecast.varProjected, isPriv))}</small></div>
+                <div style="display:flex;justify-content:space-between;"><small style="color:var(--text);font-weight:600;">Total dépenses projeté</small><small class="tnum" style="color:var(--text);font-weight:600;">${esc(fmtAmount(forecast.projectedTotal, isPriv))}</small></div>
+              </div>
+            </details>`
+          : ""
+      }
 
       <div class="lr-grid">
         <div class="lr-card">
@@ -395,6 +424,34 @@ function renderOverview() {
       <h2>Évolution mensuelle</h2>
       ${renderMonthlySVG(series, isPriv)}
     </section>
+
+    ${
+      unusual.length
+        ? `<section class="lr-section">
+            <h2>Dépenses inhabituelles</h2>
+            <div class="lr-list">
+              ${unusual
+                .map(
+                  (t) => `
+                <div class="item" data-tx-id="${esc(t.id)}">
+                  <div class="item-left">
+                    <span class="item-icon">${ICONS.out}</span>
+                    <div style="min-width:0;">
+                      <div class="item-title">${esc(t.label)}</div>
+                      <small>${esc(t.date.split("-").reverse().join("/"))} · ${esc(t.category)}</small>
+                    </div>
+                  </div>
+                  <div class="item-right">
+                    <div class="item-amount bad">${esc(fmtAmount(t.amount, isPriv))}</div>
+                  </div>
+                </div>
+              `
+                )
+                .join("")}
+            </div>
+          </section>`
+        : ""
+    }
   `;
 }
 
@@ -577,8 +634,26 @@ function renderSubscriptions() {
     `;
   }
 
+  const increases = state.dataset.priceIncreases || [];
+  const increasesBanner = increases.length
+    ? `<div class="banner" style="flex-direction:column;align-items:stretch;gap:6px;">
+        <h2 style="color:var(--bad);">Hausses de tarif détectées</h2>
+        ${increases
+          .map(
+            (inc) => `
+          <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
+            <span style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(inc.label)}</span>
+            <small class="tnum bad" style="flex-shrink:0;font-weight:600;">+${inc.pct.toFixed(1)} % (${esc(fmtAmount(inc.oldAmount, isPriv))} → ${esc(fmtAmount(inc.newAmount, isPriv))})</small>
+          </div>
+        `
+          )
+          .join("")}
+      </div>`
+    : "";
+
   return `
     ${subTabsHtml}
+    ${increasesBanner}
     <section class="lr-section">
       <div class="lr-grid">
         <div class="lr-card">
@@ -715,7 +790,7 @@ function renderSettings() {
           : ""
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v17</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v18</small>
     </section>
   `;
 }
@@ -794,7 +869,10 @@ function openTxModal(tx) {
         ${cats.map((c) => `<option value="${esc(c)}" ${c === tx.category ? "selected" : ""}>${esc(c)}</option>`).join("")}
         <option value="__new__">+ Créer une nouvelle catégorie…</option>
       </select>
-      <input type="text" id="modal-new-cat" placeholder="Nom de la nouvelle catégorie" style="display:none;margin-top:8px;" />
+      <div id="modal-new-cat-row" style="display:none;margin-top:8px;gap:8px;">
+        <input type="text" id="modal-new-cat" placeholder="Nom de la nouvelle catégorie" />
+        <button class="btn btn-primary" id="modal-new-cat-btn" type="button" style="flex-shrink:0;">Ajouter</button>
+      </div>
       ${tx.bankCat ? `<small style="display:block;margin-top:4px;">Catégorie banque : ${esc(tx.bankCat)}</small>` : ""}
     </div>
 
@@ -839,62 +917,92 @@ function openTxModal(tx) {
 
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
       <button class="btn btn-secondary" id="modal-close">Fermer</button>
-      <button class="btn btn-primary" id="modal-save">Enregistrer</button>
     </div>
   `;
 
   openModal();
 
   const catSel = document.getElementById("modal-cat-select");
+  const newCatRow = document.getElementById("modal-new-cat-row");
   const newCatInput = document.getElementById("modal-new-cat");
-  catSel.onchange = () => {
-    const isNew = catSel.value === "__new__";
-    newCatInput.style.display = isNew ? "block" : "none";
-    if (isNew) newCatInput.focus();
+  const newCatBtn = document.getElementById("modal-new-cat-btn");
+  const tagsInput = document.getElementById("modal-tags-input");
+  const recEl = document.getElementById("modal-rec-toggle");
+
+  const applyCategory = (pickedCat) => {
+    state.prefs.corrections = state.prefs.corrections || {};
+    state.prefs.corrections[tx.norm] = pickedCat;
+    savePrefs(state.prefs);
+    rebuild();
+    toast(`Catégorie : ${pickedCat}`);
   };
 
-  document.getElementById("modal-close").onclick = closeModal;
-  document.getElementById("modal-save").onclick = () => {
-    let pickedCat = catSel.value;
-    if (pickedCat === "__new__") {
-      const typed = newCatInput.value.trim().replace(/\s+/g, " ");
-      if (!typed) {
-        toast("Saisissez un nom de catégorie");
-        newCatInput.focus();
-        return;
-      }
-      const existing = cats.find((c) => c.toLowerCase() === typed.toLowerCase());
-      pickedCat = existing || typed;
-      if (!existing) {
-        const ruleKey = tx.flow === "exp" ? "rules" : "incomeRules";
-        state.prefs[ruleKey] = state.prefs[ruleKey] || {};
-        if (!state.prefs[ruleKey][pickedCat]) state.prefs[ruleKey][pickedCat] = [];
-      }
+  catSel.onchange = () => {
+    const isNew = catSel.value === "__new__";
+    newCatRow.style.display = isNew ? "flex" : "none";
+    if (isNew) {
+      newCatInput.focus();
+    } else {
+      applyCategory(catSel.value);
     }
-    if (pickedCat !== tx.category) {
-      state.prefs.corrections = state.prefs.corrections || {};
-      state.prefs.corrections[tx.norm] = pickedCat;
-    }
+  };
 
-    const rawTags = document.getElementById("modal-tags-input").value;
-    const parsedTags = rawTags
+  const commitNewCat = () => {
+    const typed = newCatInput.value.trim().replace(/\s+/g, " ");
+    if (!typed) {
+      toast("Saisissez un nom de catégorie");
+      newCatInput.focus();
+      return;
+    }
+    const existing = cats.find((c) => c.toLowerCase() === typed.toLowerCase());
+    const finalCat = existing || typed;
+    if (!existing) {
+      const ruleKey = tx.flow === "exp" ? "rules" : "incomeRules";
+      state.prefs[ruleKey] = state.prefs[ruleKey] || {};
+      if (!state.prefs[ruleKey][finalCat]) state.prefs[ruleKey][finalCat] = [];
+      const opt = document.createElement("option");
+      opt.value = finalCat;
+      opt.textContent = finalCat;
+      catSel.insertBefore(opt, catSel.lastElementChild);
+    }
+    catSel.value = finalCat;
+    newCatRow.style.display = "none";
+    newCatInput.value = "";
+    applyCategory(finalCat);
+  };
+
+  newCatBtn.onclick = commitNewCat;
+  newCatInput.onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commitNewCat();
+    }
+  };
+
+  tagsInput.onchange = () => {
+    const parsedTags = tagsInput.value
       .split(",")
       .map((s) => s.trim().replace(/^#/, ""))
       .filter(Boolean);
     state.prefs.tags = state.prefs.tags || {};
     if (parsedTags.length) state.prefs.tags[tx.norm] = parsedTags;
     else delete state.prefs.tags[tx.norm];
+    savePrefs(state.prefs);
+    rebuild();
+    toast("Tags enregistrés");
+  };
 
-    const recEl = document.getElementById("modal-rec-toggle");
-    if (recEl && recEl.checked !== tx.recurring) {
+  if (recEl) {
+    recEl.onchange = () => {
       state.prefs.recFlags = state.prefs.recFlags || {};
       state.prefs.recFlags[tx.norm] = recEl.checked;
-    }
-    savePrefs(state.prefs);
-    closeModal();
-    rebuild();
-    toast("Opération mise à jour");
-  };
+      savePrefs(state.prefs);
+      rebuild();
+      toast(recEl.checked ? "Marqué récurrent" : "Marqué ponctuel");
+    };
+  }
+
+  document.getElementById("modal-close").onclick = closeModal;
 }
 
 function bindViewEvents() {
