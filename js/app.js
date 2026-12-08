@@ -95,10 +95,7 @@ function applyThemeAttr() {
 
   const fav = document.getElementById("app-favicon");
   if (fav) {
-    const bg = isLight ? "%23ffffff" : "%23181818";
-    const bd = isLight ? "%23e4e4e7" : "%2327272a";
-    const fg = isLight ? "%23111113" : "%23fafafa";
-    fav.href = `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='2' y='2' width='60' height='60' rx='16' fill='${bg}' stroke='${bd}' stroke-width='2'/%3E%3Cg fill='none' stroke='${fg}' stroke-width='3.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 22 L36 14 L46 22'/%3E%3Cpath d='M14 22 H46 A3.5 3.5 0 0 1 49.5 25.5 V43.5 A3.5 3.5 0 0 1 46 47 H17.5 A3.5 3.5 0 0 1 14 43.5 V22 Z'/%3E%3Cpath d='M50 30.5 H42.5 A3.5 3.5 0 0 0 42.5 37.5 H50 Z'/%3E%3C/g%3E%3Ccircle cx='42.5' cy='34' r='1.8' fill='${fg}'/%3E%3C/svg%3E`;
+    fav.href = isLight ? "./icons/icon-light-48x48.png" : "./icons/icon-dark-48x48.png";
   }
 }
 
