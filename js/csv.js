@@ -1,27 +1,34 @@
 /**
- * Parseur CSV bancaire français (détection auto encodage UTF-8 / Windows-1252,
+ * Parseur CSV bancaire français (détection auto encodage UTF-8 / UTF-16 / Windows-1252,
  * séparateur ; / , / tab, dates FR/ISO, montants signés ou Débit/Crédit).
  */
 
 export function decodeBytes(buffer) {
+  const bytes = new Uint8Array(buffer);
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder("utf-16le").decode(buffer).replace(/^\uFEFF/, "");
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder("utf-16be").decode(buffer).replace(/^\uFEFF/, "");
+  }
   const utf8 = new TextDecoder("utf-8", { fatal: false }).decode(buffer);
-  // Si des caractères de remplacement apparaissent, on bascule en Windows-1252
   if (utf8.includes("\uFFFD")) {
-    return new TextDecoder("windows-1252").decode(buffer);
+    return new TextDecoder("windows-1252").decode(buffer).replace(/^\uFEFF/, "");
   }
   return utf8.replace(/^\uFEFF/, "");
 }
 
 export function detectSeparator(text) {
-  const lines = text.split(/\r?\n/).filter((l) => l.trim()).slice(0, 10);
+  const lines = text.split(/\r?\n/).filter((l) => l.trim()).slice(0, 40);
   const candidates = [";", ",", "\t"];
   let bestSep = ";";
   let bestScore = -1;
   for (const sep of candidates) {
-    const counts = lines.map((l) => l.split(sep).length);
-    const avg = counts.reduce((a, b) => a + b, 0) / Math.max(1, counts.length);
-    if (avg >= 3 && avg > bestScore) {
-      bestScore = avg;
+    const counts = lines.map((l) => l.split(sep).length).filter((c) => c >= 3);
+    if (!counts.length) continue;
+    const score = counts.length * 10 + counts.reduce((a, b) => a + b, 0) / counts.length;
+    if (score > bestScore) {
+      bestScore = score;
       bestSep = sep;
     }
   }
@@ -64,8 +71,8 @@ export function foldText(str) {
 export function parseDate(val) {
   const s = String(val || "").trim();
   if (!s) return null;
-  // DD/MM/YYYY or DD-MM-YYYY
-  let m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})/);
+  // DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY
+  let m = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})/);
   if (m) {
     let [, d, mo, y] = m;
     if (y.length === 2) y = "20" + y;
@@ -74,7 +81,7 @@ export function parseDate(val) {
     return Number.isNaN(dt.getTime()) ? null : iso;
   }
   // YYYY-MM-DD
-  m = s.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
+  m = s.match(/^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})/);
   if (m) {
     const [, y, mo, d] = m;
     const iso = `${y}-${mo.padStart(2, "0")}-${d.padStart(2, "0")}`;
@@ -86,9 +93,8 @@ export function parseDate(val) {
 
 export function parseAmount(val) {
   if (val == null) return null;
-  let s = String(val).replace(/[€$\s\u00A0\u202F]/g, "").trim();
+  let s = String(val).replace(/[€$£\s\u00A0\u202F]/g, "").trim();
   if (!s || s === "-" || s === "—") return null;
-  // Format français "1.234,56" -> "1234.56"
   if (s.includes(",") && s.includes(".")) {
     if (s.lastIndexOf(",") > s.lastIndexOf(".")) {
       s = s.replace(/\./g, "").replace(",", ".");
@@ -102,16 +108,19 @@ export function parseAmount(val) {
   return Number.isFinite(n) ? n : null;
 }
 
-function guessColumns(headers) {
+export function guessColumns(headers) {
   const folded = headers.map((h) => foldText(h));
-  const findIdx = (patterns) =>
-    folded.findIndex((h) => patterns.some((p) => h.includes(p)));
+  const findIdx = (patterns, excludeDate = false) =>
+    folded.findIndex((h) => (!excludeDate || !h.includes("date")) && patterns.some((p) => h.includes(p)));
 
-  const dateIdx = findIdx(["date op", "date compta", "date", "jour"]);
-  const labelIdx = findIdx(["libelle", "label", "description", "intitule", "tiers", "motif"]);
-  const amountIdx = findIdx(["montant", "amount", "valeur", "somme"]);
-  const debitIdx = findIdx(["debit", "sortie"]);
-  const creditIdx = findIdx(["credit", "entree"]);
+  const dateIdx = findIdx(["date op", "date compta", "date", "jour", "started"]);
+  const labelIdx = findIdx(
+    ["libelle", "label", "description", "intitule", "tiers", "motif", "operation", "detail", "nom", "merchant"],
+    true
+  );
+  const amountIdx = findIdx(["montant", "amount", "somme"], true);
+  const debitIdx = findIdx(["debit", "sortie"], true);
+  const creditIdx = findIdx(["credit", "entree"], true);
   const bankCatIdx = findIdx(["categorie", "category", "sous-categorie", "rubrique"]);
   const refIdx = findIdx(["reference", "ref", "identifiant", "id op"]);
 
@@ -127,26 +136,31 @@ function guessColumns(headers) {
   };
 }
 
-export function parseBankCSV(buffer, fileName) {
+export function inspectCSV(buffer) {
   const text = decodeBytes(buffer);
   const sep = detectSeparator(text);
   const rawLines = text.split(/\r?\n/).filter((l) => l.trim());
-  if (rawLines.length < 2) {
-    throw new Error(`Le fichier « ${fileName} » semble vide.`);
-  }
-
-  // Sauter d'éventuelles lignes d'en-tête bancaire avant la ligne de colonnes
   let headerLineIdx = 0;
-  for (let i = 0; i < Math.min(10, rawLines.length - 1); i++) {
+  for (let i = 0; i < Math.min(35, rawLines.length - 1); i++) {
     const cols = splitCSVLine(rawLines[i], sep);
-    if (cols.length >= 3 && cols.some((c) => /date|libell|montant|debit|credit/i.test(foldText(c)))) {
+    if (cols.length < 3) continue;
+    const matches = cols.filter((c) => /date|libell|montant|debit|credit|amount|label|description|operation/i.test(foldText(c)));
+    if (matches.length >= 2) {
       headerLineIdx = i;
       break;
     }
   }
+  const headers = rawLines[headerLineIdx] ? splitCSVLine(rawLines[headerLineIdx], sep) : [];
+  return { text, sep, rawLines, headerLineIdx, headers, guess: guessColumns(headers) };
+}
 
-  const headers = splitCSVLine(rawLines[headerLineIdx], sep);
-  const guess = guessColumns(headers);
+export function parseBankCSV(buffer, fileName, manualGuess = null) {
+  const { sep, rawLines, headerLineIdx, headers, guess: autoGuess } = inspectCSV(buffer);
+  if (rawLines.length < 2 || headers.length < 2) {
+    throw new Error(`Le fichier « ${fileName} » semble vide ou mal formaté.`);
+  }
+
+  const guess = manualGuess || autoGuess;
   const rows = [];
   let invalid = 0;
 
@@ -170,8 +184,6 @@ export function parseBankCSV(buffer, fileName) {
         amount = -Math.abs(deb);
       } else if (cred !== null && cred !== 0) {
         amount = Math.abs(cred);
-      } else if (deb === 0 || cred === 0) {
-        amount = 0;
       }
     }
 
@@ -187,7 +199,11 @@ export function parseBankCSV(buffer, fileName) {
   }
 
   if (rows.length === 0) {
-    throw new Error(`Aucune opération valide détectée dans « ${fileName} ».`);
+    const err = new Error(`Aucune opération valide détectée dans « ${fileName} ».`);
+    err.needsMapping = true;
+    err.headers = headers;
+    err.guess = autoGuess;
+    throw err;
   }
 
   return { rows, invalid, headers };

@@ -114,7 +114,13 @@ async function handleFiles(fileList) {
       });
       added++;
     } catch (err) {
-      toast(err.message || `Erreur sur ${file.name}`);
+      if (err.needsMapping && err.headers?.length >= 2) {
+        const buf = await file.arrayBuffer();
+        const id = await hashBuffer(buf);
+        openMappingModal(buf, id, file.name, err.headers, err.guess);
+      } else {
+        toast(err.message || `Erreur sur ${file.name}`);
+      }
     }
   }
   if (added > 0) {
@@ -123,6 +129,83 @@ async function handleFiles(fileList) {
     rebuild();
     toast(`${added} fichier${added > 1 ? "s" : ""} importé${added > 1 ? "s" : ""}`);
   }
+}
+
+function openMappingModal(buffer, id, fileName, headers, guess) {
+  const opts = headers.map((h, i) => `<option value="${i}">${esc(h || `Colonne ${i + 1}`)}</option>`).join("");
+  const optNone = `<option value="-1">(aucune)</option>${opts}`;
+
+  const modal = document.getElementById("modal-content");
+  modal.innerHTML = `
+    <div>
+      <h2>Associer les colonnes</h2>
+      <div style="font-weight:700;margin-top:4px;">${esc(fileName)}</div>
+      <small>Choisissez les colonnes de votre relevé bancaire.</small>
+    </div>
+    <div>
+      <small>Colonne Date</small>
+      <select id="map-date">${opts}</select>
+    </div>
+    <div>
+      <small>Colonne Libellé</small>
+      <select id="map-label">${opts}</select>
+    </div>
+    <div>
+      <small>Colonne Montant (si unique)</small>
+      <select id="map-amount">${optNone}</select>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <div>
+        <small>Débit (sinon)</small>
+        <select id="map-debit">${optNone}</select>
+      </div>
+      <div>
+        <small>Crédit (sinon)</small>
+        <select id="map-credit">${optNone}</select>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button class="btn btn-secondary" id="map-cancel">Annuler</button>
+      <button class="btn btn-primary" id="map-import">Importer</button>
+    </div>
+  `;
+
+  document.getElementById("map-date").value = String(guess.dateIdx ?? 0);
+  document.getElementById("map-label").value = String(guess.labelIdx ?? 1);
+  document.getElementById("map-amount").value = String(guess.amountIdx ?? -1);
+  document.getElementById("map-debit").value = String(guess.debitIdx ?? -1);
+  document.getElementById("map-credit").value = String(guess.creditIdx ?? -1);
+
+  const backdrop = document.getElementById("modal-backdrop");
+  backdrop.classList.add("open");
+
+  document.getElementById("map-cancel").onclick = () => backdrop.classList.remove("open");
+  document.getElementById("map-import").onclick = async () => {
+    const amountIdx = Number(document.getElementById("map-amount").value);
+    const debitIdx = Number(document.getElementById("map-debit").value);
+    const creditIdx = Number(document.getElementById("map-credit").value);
+    const custom = {
+      dateIdx: Number(document.getElementById("map-date").value),
+      labelIdx: Number(document.getElementById("map-label").value),
+      amountIdx,
+      debitIdx,
+      creditIdx,
+      bankCatIdx: guess.bankCatIdx ?? -1,
+      refIdx: guess.refIdx ?? -1,
+      split: amountIdx < 0 && (debitIdx >= 0 || creditIdx >= 0),
+    };
+    try {
+      const { rows } = parseBankCSV(buffer, fileName, custom);
+      await saveSource({ id, name: fileName, importedAt: new Date().toISOString(), rows });
+      backdrop.classList.remove("open");
+      state.sources = await getAllSources();
+      state._userPickedAll = false;
+      rebuild();
+      toast(`${fileName} importé (${rows.length} opérations)`);
+    } catch (err) {
+      toast(err.message || "Colonnes invalides");
+    }
+  };
 }
 
 function renderPeriodBar() {
@@ -508,7 +591,7 @@ function renderSettings() {
           ? `<button class="btn btn-danger" id="btn-clear-all">Effacer toutes les données</button>`
           : ""
       }
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v7</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v8</small>
     </section>
   `;
 }
