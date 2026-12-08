@@ -182,12 +182,12 @@ function renderOverview() {
     return `
       <section class="lr-section">
         <h2>Importer vos relevés</h2>
-        <label class="lr-dropzone" id="empty-dropzone">
+        <div class="lr-dropzone" id="empty-dropzone" role="button" tabindex="0">
           ${ICONS.upload}
           <div style="font-weight:600;">Déposer ou choisir un CSV bancaire</div>
           <small>100 % local sur votre appareil · Aucun serveur</small>
-          <input type="file" accept=".csv,.txt" multiple hidden id="empty-file-input" />
-        </label>
+          <input type="file" multiple id="empty-file-input" style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none;" />
+        </div>
       </section>
     `;
   }
@@ -436,12 +436,12 @@ function renderSettings() {
   return `
     <section class="lr-section">
       <h2>Importer des CSV</h2>
-      <label class="lr-dropzone" id="settings-dropzone">
+      <div class="lr-dropzone" id="settings-dropzone" role="button" tabindex="0">
         ${ICONS.upload}
         <div style="font-weight:600;">Ajouter des relevés bancaires (.csv)</div>
         <small>Détection automatique UTF-8 / Windows-1252, séparateur et colonnes</small>
-        <input type="file" accept=".csv,.txt" multiple hidden id="settings-file-input" />
-      </label>
+        <input type="file" multiple id="settings-file-input" style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none;" />
+      </div>
 
       ${
         state.sources.length
@@ -640,7 +640,19 @@ function bindViewEvents() {
     const zone = document.getElementById(zoneId);
     const input = document.getElementById(inputId);
     if (!zone || !input) return;
-    input.onchange = (e) => e.target.files?.length && handleFiles(e.target.files);
+    zone.onclick = () => input.click();
+    zone.onkeydown = (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        input.click();
+      }
+    };
+    input.onchange = (e) => {
+      if (e.target.files?.length) {
+        handleFiles(e.target.files);
+        input.value = "";
+      }
+    };
     zone.ondragover = (e) => {
       e.preventDefault();
       zone.classList.add("dragover");
