@@ -856,7 +856,7 @@ function renderSettings() {
           : ""
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v21</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v22</small>
     </section>
   `;
 }
@@ -897,7 +897,7 @@ function openTxModal(tx) {
       <div style="min-width:0;">
         <h2>Détail de l'opération</h2>
         <div style="font-weight:700;font-size:1.08rem;margin-top:4px;word-break:break-word;">${esc(tx.label)}</div>
-        <small>${esc(tx.catReason || "Classement automatique")}${tx.ref ? ` · Réf ${esc(tx.ref)}` : ""}</small>
+        <small>${esc(tx.catReason || "Classement automatique")}</small>
       </div>
       <div class="tnum ${tx.flow === "inc" ? "ok" : ""}" style="font-size:1.25rem;font-weight:700;flex-shrink:0;">
         ${esc(fmtAmount(tx.amount, isPriv, tx.flow === "inc"))}
