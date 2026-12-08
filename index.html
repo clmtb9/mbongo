@@ -47,7 +47,7 @@
     // Le dossier /home/pyodide/data est persisté localement dans l'IndexedDB de l'appareil.
     mount(
       {
-        requirements: ["pandas", "plotly", "reportlab"],
+        requirements: ["pandas", "plotly", "reportlab<5.1.1"],
         entrypoint: "app.py",
         idbfsMountpoints: ["/home/pyodide/data"],
         files: {
