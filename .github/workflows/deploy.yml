@@ -29,10 +29,10 @@ jobs:
 
       - name: Prepare static PWA bundle (without personal data)
         run: |
-          mkdir -p _site/tabs
+          mkdir -p _site/css _site/js
           cp index.html manifest.json sw.js icon.svg .nojekyll _site/
-          cp *.py _site/
-          cp tabs/*.py _site/tabs/
+          cp css/*.css _site/css/
+          cp js/*.js _site/js/
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

@@ -1,0 +1,787 @@
+import {
+  clearAllSources,
+  deleteSource,
+  exportBackupJSON,
+  getAllSources,
+  importBackupJSON,
+  loadPrefs,
+  savePrefs,
+  saveSource,
+} from "./store.js";
+import { hashBuffer, parseBankCSV } from "./csv.js";
+import {
+  buildDataset,
+  computeSummary,
+  DEFAULT_EXPENSE_RULES,
+  DEFAULT_INCOME_RULES,
+  fmtAmount,
+  fmtMonthLabel,
+  monthlySeries,
+} from "./engine.js";
+
+// Icônes SVG inline LaRuche (stroke="currentColor", stroke-width="2", round)
+const ICONS = {
+  home: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>',
+  list: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>',
+  repeat: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>',
+  settings: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+  eye: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
+  eyeOff: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M1 1l22 22"/></svg>',
+  sun: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>',
+  moon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+  in: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>',
+  out: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>',
+  upload: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>',
+  trash: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
+};
+
+const state = {
+  tab: "overview",
+  sources: [],
+  prefs: loadPrefs(),
+  dataset: { txs: [], subscriptions: [], allMonths: [] },
+  selectedMonth: "ALL",
+  searchQuery: "",
+  flowFilter: "ALL",
+};
+
+function esc(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.remove("show"), 2600);
+}
+
+function applyThemeAttr() {
+  const t = state.prefs.theme || "auto";
+  if (t === "light" || t === "dark") {
+    document.documentElement.setAttribute("data-theme", t);
+  } else {
+    document.documentElement.removeAttribute("data-theme");
+  }
+  const btn = document.getElementById("btn-theme");
+  const isLight = t === "light" || (t === "auto" && window.matchMedia("(prefers-color-scheme: light)").matches);
+  btn.innerHTML = isLight ? ICONS.moon : ICONS.sun;
+  btn.title = `Thème : ${t === "auto" ? "Auto" : t === "light" ? "Clair" : "Sombre"}`;
+}
+
+function updateHeader() {
+  const n = state.sources.length;
+  const dot = document.getElementById("status-dot");
+  const txt = document.getElementById("status-text");
+  dot.className = `lr-dot ${n > 0 ? "ok" : "bad"}`;
+  txt.textContent = n > 0 ? `${n} CSV` : "Aucune donnée";
+
+  const privBtn = document.getElementById("btn-private");
+  const isPriv = !!state.prefs.private;
+  privBtn.innerHTML = isPriv ? ICONS.eyeOff : ICONS.eye;
+  privBtn.className = `btn btn-icon ${isPriv ? "btn-primary" : "btn-ghost"}`;
+}
+
+function rebuild() {
+  state.dataset = buildDataset(state.sources, state.prefs);
+  const months = state.dataset.allMonths;
+  if (state.selectedMonth !== "ALL" && !months.includes(state.selectedMonth)) {
+    state.selectedMonth = months.length ? months[months.length - 1] : "ALL";
+  } else if (state.selectedMonth === "ALL" && months.length && !state._userPickedAll) {
+    state.selectedMonth = months[months.length - 1];
+  }
+  updateHeader();
+  render();
+}
+
+async function handleFiles(fileList) {
+  let added = 0;
+  for (const file of fileList) {
+    try {
+      const buf = await file.arrayBuffer();
+      const id = await hashBuffer(buf);
+      const { rows } = parseBankCSV(buf, file.name);
+      await saveSource({
+        id,
+        name: file.name,
+        importedAt: new Date().toISOString(),
+        rows,
+      });
+      added++;
+    } catch (err) {
+      toast(err.message || `Erreur sur ${file.name}`);
+    }
+  }
+  if (added > 0) {
+    state.sources = await getAllSources();
+    state._userPickedAll = false;
+    rebuild();
+    toast(`${added} fichier${added > 1 ? "s" : ""} importé${added > 1 ? "s" : ""}`);
+  }
+}
+
+function renderPeriodBar() {
+  const months = state.dataset.allMonths;
+  if (!months.length) return "";
+  const recent = months.slice(-6).reverse();
+  return `
+    <div class="lr-period-bar" id="period-bar">
+      ${recent
+        .map(
+          (m) =>
+            `<button class="lr-chip ${state.selectedMonth === m ? "active" : ""}" data-month="${m}">${esc(
+              fmtMonthLabel(m)
+            )}</button>`
+        )
+        .join("")}
+      <button class="lr-chip ${state.selectedMonth === "ALL" ? "active" : ""}" data-month="ALL">Tout</button>
+    </div>
+  `;
+}
+
+function renderMonthlySVG(series, isPriv) {
+  if (!series.length) return "";
+  const maxVal = Math.max(1, ...series.flatMap((d) => [d.inc, d.exp]));
+  const w = 100 / series.length;
+  return `
+    <div class="lr-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <small>Revenus vs Dépenses (${series.length} derniers mois)</small>
+        <small><span class="ok">●</span> Entrées &nbsp; <span class="bad">●</span> Sorties</small>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(${series.length},1fr);gap:8px;align-items:end;height:110px;">
+        ${series
+          .map((d) => {
+            const hInc = Math.round((d.inc / maxVal) * 82);
+            const hExp = Math.round((d.exp / maxVal) * 82);
+            return `
+              <div style="display:flex;flex-direction:column;align-items:center;gap:4px;height:100%;justify-content:flex-end;" title="${esc(
+                fmtMonthLabel(d.month)
+              )} : ${isPriv ? "•••" : fmtAmount(d.inc)} / ${isPriv ? "•••" : fmtAmount(-d.exp)}">
+                <div style="display:flex;align-items:flex-end;gap:3px;height:84px;">
+                  <div style="width:10px;height:${hInc}px;background:var(--ok);border-radius:4px;"></div>
+                  <div style="width:10px;height:${hExp}px;background:var(--bad);border-radius:4px;"></div>
+                </div>
+                <small style="font-size:0.72rem;">${esc(fmtMonthLabel(d.month).split(" ")[0])}</small>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    </div>
+  `;
+}
+
+function renderOverview() {
+  if (!state.dataset.txs.length) {
+    return `
+      <section class="lr-section">
+        <h2>Importer vos relevés</h2>
+        <label class="lr-dropzone" id="empty-dropzone">
+          ${ICONS.upload}
+          <div style="font-weight:600;">Déposer ou choisir un CSV bancaire</div>
+          <small>100 % local sur votre appareil · Aucun serveur</small>
+          <input type="file" accept=".csv,.txt" multiple hidden id="empty-file-input" />
+        </label>
+      </section>
+    `;
+  }
+
+  const isPriv = !!state.prefs.private;
+  const s = computeSummary(state.dataset.txs, state.selectedMonth);
+  const rtlCls = s.remainingToLive > 0 ? "ok" : s.remainingToLive < 0 ? "bad" : "";
+  const rateTxt = s.savingsRate !== null ? `${s.savingsRate.toFixed(0)} %` : "—";
+  const budgets = state.prefs.budgets || {};
+
+  const upcomingSubs = state.dataset.subscriptions.slice(0, 4);
+  const series = monthlySeries(state.dataset.txs);
+
+  return `
+    ${renderPeriodBar()}
+
+    <section class="lr-section">
+      <div class="lr-card-hero">
+        <h2>Reste à vivre</h2>
+        <div class="lr-hero-val ${rtlCls}">${esc(fmtAmount(s.remainingToLive, isPriv, true))}</div>
+        <small class="tnum">Revenus ${esc(fmtAmount(s.totalInc, isPriv))} · Solde ${esc(
+    fmtAmount(s.balance, isPriv, true)
+  )} · Épargne ${esc(rateTxt)}</small>
+      </div>
+
+      <div class="lr-grid">
+        <div class="lr-card">
+          <h2>Dépenses</h2>
+          <div class="lr-card-val">${esc(fmtAmount(s.totalExp, isPriv))}</div>
+          <small>${s.exp.length} opérations</small>
+        </div>
+        <div class="lr-card">
+          <h2>Abonnements</h2>
+          <div class="lr-card-val">${esc(fmtAmount(s.recurringExp, isPriv))}</div>
+          <small>${s.totalExp > 0 ? Math.round((s.recurringExp / s.totalExp) * 100) : 0} % du total</small>
+        </div>
+        <div class="lr-card">
+          <h2>Uniques</h2>
+          <div class="lr-card-val">${esc(fmtAmount(s.oneshotExp, isPriv))}</div>
+          <small>${s.totalExp > 0 ? Math.round((s.oneshotExp / s.totalExp) * 100) : 0} % du total</small>
+        </div>
+      </div>
+    </section>
+
+    ${
+      upcomingSubs.length
+        ? `
+    <section class="lr-section">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h2>Prochaines échéances</h2>
+        <button class="btn btn-ghost" data-goto="subs" style="padding:4px 8px;font-size:0.8rem;">Voir tout</button>
+      </div>
+      <div class="lr-list">
+        ${upcomingSubs
+          .map(
+            (sub) => `
+          <div class="item" data-goto="subs">
+            <div class="item-left">
+              <span class="item-icon">${ICONS.out}</span>
+              <div style="min-width:0;">
+                <div class="item-title">${esc(sub.label)}</div>
+                <small class="tnum">Prévu le ${esc(sub.nextDate.split("-").reverse().join("/"))}</small>
+              </div>
+            </div>
+            <div class="item-right">
+              <div class="item-amount">${esc(fmtAmount(-sub.amount, isPriv))}</div>
+              <small>${esc(sub.category)}</small>
+            </div>
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+    </section>`
+        : ""
+    }
+
+    <section class="lr-section">
+      <h2>Répartition par catégorie</h2>
+      <div class="lr-list">
+        ${s.categories
+          .map((cat) => {
+            const b = Number(budgets[cat.name] || 0);
+            const ratio = b > 0 ? Math.min(100, (cat.total / b) * 100) : cat.pct;
+            const fillCls = b > 0 ? (cat.total > b ? "bad" : "ok") : "";
+            return `
+              <div class="lr-card" style="padding:12px 14px;" data-cat-filter="${esc(cat.name)}">
+                <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
+                  <span style="font-weight:600;">${esc(cat.name)}</span>
+                  <span class="tnum" style="font-weight:700;">${esc(fmtAmount(cat.total, isPriv))}</span>
+                </div>
+                <div style="display:flex;justify-content:space-between;margin-top:2px;">
+                  <small>${cat.pct.toFixed(0)} % des dépenses</small>
+                  ${b > 0 ? `<small class="tnum">Budget ${esc(fmtAmount(b, isPriv))}</small>` : ""}
+                </div>
+                <div class="lr-bar-track">
+                  <div class="lr-bar-fill ${fillCls}" style="width:${ratio.toFixed(1)}%;"></div>
+                </div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    </section>
+
+    <section class="lr-section">
+      <h2>Évolution mensuelle</h2>
+      ${renderMonthlySVG(series, isPriv)}
+    </section>
+  `;
+}
+
+function renderTransactions() {
+  const isPriv = !!state.prefs.private;
+  let pool = state.selectedMonth === "ALL"
+    ? state.dataset.txs
+    : state.dataset.txs.filter((t) => t.month === state.selectedMonth);
+
+  if (state.flowFilter === "exp") pool = pool.filter((t) => t.flow === "exp");
+  else if (state.flowFilter === "inc") pool = pool.filter((t) => t.flow === "inc");
+  else if (state.flowFilter === "other") pool = pool.filter((t) => t.category === "Autre");
+
+  const q = state.searchQuery.trim().toLowerCase();
+  if (q) {
+    pool = pool.filter(
+      (t) =>
+        t.label.toLowerCase().includes(q) ||
+        t.category.toLowerCase().includes(q) ||
+        t.date.includes(q) ||
+        t.amount.toFixed(2).includes(q)
+    );
+  }
+
+  return `
+    ${renderPeriodBar()}
+    <section class="lr-section">
+      <input type="search" id="tx-search" placeholder="Rechercher (libellé, catégorie, montant…)" value="${esc(
+        state.searchQuery
+      )}" />
+      <div class="lr-period-bar">
+        ${[
+          ["ALL", "Toutes"],
+          ["exp", "Dépenses"],
+          ["inc", "Revenus"],
+          ["other", "À trier"],
+        ]
+          .map(
+            ([k, lbl]) =>
+              `<button class="lr-chip ${state.flowFilter === k ? "active" : ""}" data-flow="${k}">${lbl}</button>`
+          )
+          .join("")}
+      </div>
+      <small class="tnum">${pool.length} opération${pool.length > 1 ? "s" : ""}</small>
+      <div class="lr-list">
+        ${
+          pool.length === 0
+            ? `<div class="banner"><small>Aucune opération trouvée.</small></div>`
+            : pool
+                .slice(0, 200)
+                .map(
+                  (t) => `
+                <div class="item" data-tx-id="${esc(t.id)}">
+                  <div class="item-left">
+                    <span class="item-icon">${t.flow === "inc" ? ICONS.in : ICONS.out}</span>
+                    <div style="min-width:0;">
+                      <div class="item-title">${esc(t.label)}</div>
+                      <small>${esc(t.date.split("-").reverse().join("/"))} · ${esc(t.category)}${
+                    t.recurring ? " · Récurrent" : ""
+                  }</small>
+                    </div>
+                  </div>
+                  <div class="item-right">
+                    <div class="item-amount ${t.flow === "inc" ? "ok" : ""}">${esc(
+                    fmtAmount(t.amount, isPriv, t.flow === "inc")
+                  )}</div>
+                  </div>
+                </div>
+              `
+                )
+                .join("")
+        }
+      </div>
+    </section>
+  `;
+}
+
+function renderSubscriptions() {
+  const isPriv = !!state.prefs.private;
+  const subs = state.dataset.subscriptions;
+  const monthlyTotal = subs.reduce((s, x) => s + x.amount, 0);
+
+  return `
+    <section class="lr-section">
+      <div class="lr-grid">
+        <div class="lr-card">
+          <h2>Coût mensuel</h2>
+          <div class="lr-card-val">${esc(fmtAmount(monthlyTotal, isPriv))}</div>
+          <small>${subs.length} abonnement${subs.length > 1 ? "s" : ""}</small>
+        </div>
+        <div class="lr-card">
+          <h2>Coût annuel</h2>
+          <div class="lr-card-val">${esc(fmtAmount(monthlyTotal * 12, isPriv))}</div>
+          <small>Projection 12 mois</small>
+        </div>
+      </div>
+    </section>
+
+    <section class="lr-section">
+      <h2>Prélèvements détectés</h2>
+      <div class="lr-list">
+        ${
+          subs.length === 0
+            ? `<div class="banner"><small>Importez au moins 2 mois de relevés pour détecter vos abonnements.</small></div>`
+            : subs
+                .map(
+                  (sub) => `
+              <div class="item" data-sub-norm="${esc(sub.norm)}">
+                <div class="item-left">
+                  <span class="item-icon">${ICONS.repeat}</span>
+                  <div style="min-width:0;">
+                    <div class="item-title">${esc(sub.label)}</div>
+                    <small class="tnum">${esc(sub.category)} · Prochain : ${esc(
+                    sub.nextDate.split("-").reverse().join("/")
+                  )}</small>
+                  </div>
+                </div>
+                <div class="item-right">
+                  <div class="item-amount">${esc(fmtAmount(-sub.amount, isPriv))}</div>
+                  <small>${sub.count}× détecté</small>
+                </div>
+              </div>
+            `
+                )
+                .join("")
+        }
+      </div>
+    </section>
+  `;
+}
+
+function renderSettings() {
+  const theme = state.prefs.theme || "auto";
+  const allCats = Object.keys(DEFAULT_EXPENSE_RULES);
+  const budgets = state.prefs.budgets || {};
+
+  return `
+    <section class="lr-section">
+      <h2>Importer des CSV</h2>
+      <label class="lr-dropzone" id="settings-dropzone">
+        ${ICONS.upload}
+        <div style="font-weight:600;">Ajouter des relevés bancaires (.csv)</div>
+        <small>Détection automatique UTF-8 / Windows-1252, séparateur et colonnes</small>
+        <input type="file" accept=".csv,.txt" multiple hidden id="settings-file-input" />
+      </label>
+
+      ${
+        state.sources.length
+          ? `<div class="lr-list">
+              ${state.sources
+                .map(
+                  (s) => `
+                <div class="opt">
+                  <div style="min-width:0;">
+                    <div class="item-title">${esc(s.name)}</div>
+                    <small class="tnum">${s.rows.length} opérations</small>
+                  </div>
+                  <button class="btn btn-ghost btn-icon" data-del-source="${esc(s.id)}" title="Supprimer">${ICONS.trash}</button>
+                </div>
+              `
+                )
+                .join("")}
+            </div>`
+          : ""
+      }
+    </section>
+
+    <section class="lr-section">
+      <h2>Apparence LaRuche</h2>
+      <div class="opt">
+        <span>Thème de l'interface</span>
+        <select id="select-theme" style="width:auto;">
+          <option value="auto" ${theme === "auto" ? "selected" : ""}>Auto (Système)</option>
+          <option value="dark" ${theme === "dark" ? "selected" : ""}>Sombre</option>
+          <option value="light" ${theme === "light" ? "selected" : ""}>Clair</option>
+        </select>
+      </div>
+    </section>
+
+    <section class="lr-section">
+      <h2>Budgets mensuels (€)</h2>
+      <div class="lr-list">
+        ${allCats
+          .map(
+            (cat) => `
+          <div class="opt">
+            <span>${esc(cat)}</span>
+            <input type="number" min="0" step="10" placeholder="0" data-budget-cat="${esc(cat)}" value="${
+              budgets[cat] || ""
+            }" style="width:110px;text-align:right;" />
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+    </section>
+
+    <section class="lr-section">
+      <h2>Sauvegarde locale</h2>
+      <div class="lr-grid">
+        <button class="btn btn-secondary" id="btn-export-json">Exporter (.json)</button>
+        <label class="btn btn-secondary" style="cursor:pointer;">
+          Restaurer (.json)
+          <input type="file" accept=".json" hidden id="input-import-json" />
+        </label>
+      </div>
+      ${
+        state.sources.length
+          ? `<button class="btn btn-danger" id="btn-clear-all">Effacer toutes les données</button>`
+          : ""
+      }
+    </section>
+  `;
+}
+
+function openTxModal(tx) {
+  const isPriv = !!state.prefs.private;
+  const cats = [
+    ...(tx.flow === "exp"
+      ? [...Object.keys(DEFAULT_EXPENSE_RULES), "Autre"]
+      : [...Object.keys(DEFAULT_INCOME_RULES), "Autres revenus"]),
+  ];
+
+  const modal = document.getElementById("modal-content");
+  modal.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
+      <div style="min-width:0;">
+        <h2>Détail de l'opération</h2>
+        <div style="font-weight:700;font-size:1.1rem;margin-top:4px;word-break:break-word;">${esc(tx.label)}</div>
+        <small class="tnum">${esc(tx.date.split("-").reverse().join("/"))} · ${esc(tx.sourceName)}</small>
+      </div>
+      <div class="tnum ${tx.flow === "inc" ? "ok" : ""}" style="font-size:1.25rem;font-weight:700;flex-shrink:0;">
+        ${esc(fmtAmount(tx.amount, isPriv, tx.flow === "inc"))}
+      </div>
+    </div>
+
+    <div>
+      <h2 style="margin-bottom:6px;">Catégorie</h2>
+      <select id="modal-cat-select">
+        ${cats.map((c) => `<option value="${esc(c)}" ${c === tx.category ? "selected" : ""}>${esc(c)}</option>`).join("")}
+      </select>
+    </div>
+
+    ${
+      tx.flow === "exp"
+        ? `
+      <div class="opt">
+        <span>Marquer comme abonnement récurrent</span>
+        <input type="checkbox" id="modal-rec-toggle" ${tx.recurring ? "checked" : ""} style="width:18px;height:18px;" />
+      </div>`
+        : ""
+    }
+
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
+      <button class="btn btn-secondary" id="modal-close">Fermer</button>
+      <button class="btn btn-primary" id="modal-save">Enregistrer</button>
+    </div>
+  `;
+
+  const backdrop = document.getElementById("modal-backdrop");
+  backdrop.classList.add("open");
+
+  document.getElementById("modal-close").onclick = () => backdrop.classList.remove("open");
+  document.getElementById("modal-save").onclick = () => {
+    const pickedCat = document.getElementById("modal-cat-select").value;
+    state.prefs.corrections = state.prefs.corrections || {};
+    state.prefs.corrections[tx.norm] = pickedCat;
+
+    const recEl = document.getElementById("modal-rec-toggle");
+    if (recEl) {
+      state.prefs.recFlags = state.prefs.recFlags || {};
+      state.prefs.recFlags[tx.norm] = recEl.checked;
+    }
+    savePrefs(state.prefs);
+    backdrop.classList.remove("open");
+    rebuild();
+    toast("Opération mise à jour");
+  };
+}
+
+function bindViewEvents() {
+  document.querySelectorAll("[data-month]").forEach((el) => {
+    el.onclick = () => {
+      state.selectedMonth = el.dataset.month;
+      state._userPickedAll = state.selectedMonth === "ALL";
+      render();
+    };
+  });
+
+  document.querySelectorAll("[data-goto]").forEach((el) => {
+    el.onclick = () => {
+      state.tab = el.dataset.goto;
+      render();
+    };
+  });
+
+  document.querySelectorAll("[data-cat-filter]").forEach((el) => {
+    el.onclick = () => {
+      state.searchQuery = el.dataset.catFilter;
+      state.tab = "txs";
+      render();
+    };
+  });
+
+  document.querySelectorAll("[data-flow]").forEach((el) => {
+    el.onclick = () => {
+      state.flowFilter = el.dataset.flow;
+      render();
+    };
+  });
+
+  const searchInput = document.getElementById("tx-search");
+  if (searchInput) {
+    searchInput.oninput = (e) => {
+      state.searchQuery = e.target.value;
+      const pos = e.target.selectionStart;
+      render();
+      const again = document.getElementById("tx-search");
+      if (again) {
+        again.focus();
+        again.setSelectionRange(pos, pos);
+      }
+    };
+  }
+
+  document.querySelectorAll("[data-tx-id]").forEach((el) => {
+    el.onclick = () => {
+      const tx = state.dataset.txs.find((t) => t.id === el.dataset.txId);
+      if (tx) openTxModal(tx);
+    };
+  });
+
+  document.querySelectorAll("[data-sub-norm]").forEach((el) => {
+    el.onclick = () => {
+      const tx = state.dataset.txs.find((t) => t.norm === el.dataset.subNorm && t.flow === "exp");
+      if (tx) openTxModal(tx);
+    };
+  });
+
+  const setupDrop = (zoneId, inputId) => {
+    const zone = document.getElementById(zoneId);
+    const input = document.getElementById(inputId);
+    if (!zone || !input) return;
+    input.onchange = (e) => e.target.files?.length && handleFiles(e.target.files);
+    zone.ondragover = (e) => {
+      e.preventDefault();
+      zone.classList.add("dragover");
+    };
+    zone.ondragleave = () => zone.classList.remove("dragover");
+    zone.ondrop = (e) => {
+      e.preventDefault();
+      zone.classList.remove("dragover");
+      if (e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files);
+    };
+  };
+  setupDrop("empty-dropzone", "empty-file-input");
+  setupDrop("settings-dropzone", "settings-file-input");
+
+  document.querySelectorAll("[data-del-source]").forEach((el) => {
+    el.onclick = async () => {
+      await deleteSource(el.dataset.delSource);
+      state.sources = await getAllSources();
+      rebuild();
+      toast("Fichier supprimé");
+    };
+  });
+
+  const selTheme = document.getElementById("select-theme");
+  if (selTheme) {
+    selTheme.onchange = (e) => {
+      state.prefs.theme = e.target.value;
+      savePrefs(state.prefs);
+      applyThemeAttr();
+    };
+  }
+
+  document.querySelectorAll("[data-budget-cat]").forEach((el) => {
+    el.onchange = () => {
+      state.prefs.budgets = state.prefs.budgets || {};
+      const val = Number(el.value);
+      if (val > 0) state.prefs.budgets[el.dataset.budgetCat] = val;
+      else delete state.prefs.budgets[el.dataset.budgetCat];
+      savePrefs(state.prefs);
+    };
+  });
+
+  const btnExport = document.getElementById("btn-export-json");
+  if (btnExport) {
+    btnExport.onclick = async () => {
+      const json = await exportBackupJSON();
+      const blob = new Blob([json], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `mbongo_sauvegarde_${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    };
+  }
+
+  const impJson = document.getElementById("input-import-json");
+  if (impJson) {
+    impJson.onchange = async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const count = await importBackupJSON(await file.text());
+        state.prefs = loadPrefs();
+        state.sources = await getAllSources();
+        applyThemeAttr();
+        rebuild();
+        toast(`Sauvegarde restaurée (${count} fichier${count > 1 ? "s" : ""})`);
+      } catch (err) {
+        toast(err.message || "Sauvegarde invalide");
+      }
+    };
+  }
+
+  const btnClear = document.getElementById("btn-clear-all");
+  if (btnClear) {
+    btnClear.onclick = async () => {
+      await clearAllSources();
+      state.sources = [];
+      rebuild();
+      toast("Toutes les données ont été effacées");
+    };
+  }
+}
+
+function render() {
+  const main = document.getElementById("main-content");
+  if (state.tab === "overview") main.innerHTML = renderOverview();
+  else if (state.tab === "txs") main.innerHTML = renderTransactions();
+  else if (state.tab === "subs") main.innerHTML = renderSubscriptions();
+  else main.innerHTML = renderSettings();
+
+  document.querySelectorAll(".lr-nav-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tab === state.tab);
+  });
+
+  bindViewEvents();
+}
+
+async function init() {
+  applyThemeAttr();
+
+  document.getElementById("btn-private").onclick = () => {
+    state.prefs.private = !state.prefs.private;
+    savePrefs(state.prefs);
+    updateHeader();
+    render();
+  };
+
+  document.getElementById("btn-theme").onclick = () => {
+    const order = ["auto", "dark", "light"];
+    const cur = state.prefs.theme || "auto";
+    state.prefs.theme = order[(order.indexOf(cur) + 1) % order.length];
+    savePrefs(state.prefs);
+    applyThemeAttr();
+    toast(`Thème : ${state.prefs.theme === "auto" ? "Auto" : state.prefs.theme === "light" ? "Clair" : "Sombre"}`);
+  };
+
+  document.getElementById("btn-header-settings").onclick = () => {
+    state.tab = "settings";
+    render();
+  };
+
+  document.querySelectorAll(".lr-nav-btn").forEach((btn) => {
+    btn.onclick = () => {
+      state.tab = btn.dataset.tab;
+      render();
+    };
+  });
+
+  document.getElementById("modal-backdrop").onclick = (e) => {
+    if (e.target.id === "modal-backdrop") e.target.classList.remove("open");
+  };
+
+  document.getElementById("nav-icon-home").innerHTML = ICONS.home;
+  document.getElementById("nav-icon-txs").innerHTML = ICONS.list;
+  document.getElementById("nav-icon-subs").innerHTML = ICONS.repeat;
+  document.getElementById("nav-icon-settings").innerHTML = ICONS.settings;
+  document.getElementById("btn-header-settings").innerHTML = ICONS.settings;
+
+  state.sources = await getAllSources();
+  rebuild();
+}
+
+init();
