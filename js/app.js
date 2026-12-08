@@ -460,7 +460,7 @@ function renderTransactions() {
 function renderSubscriptions() {
   const isPriv = !!state.prefs.private;
   const subs = state.dataset.subscriptions;
-  const monthlyTotal = subs.reduce((s, x) => s + x.amount, 0);
+  const monthlyTotal = subs.reduce((s, x) => s + (x.monthlyCost ?? x.amount), 0);
 
   return `
     <section class="lr-section">
@@ -479,11 +479,11 @@ function renderSubscriptions() {
     </section>
 
     <section class="lr-section">
-      <h2>Prélèvements détectés</h2>
+      <h2>Abonnements &amp; Prélèvements détectés</h2>
       <div class="lr-list">
         ${
           subs.length === 0
-            ? `<div class="banner"><small>Importez au moins 2 mois de relevés pour détecter vos abonnements.</small></div>`
+            ? `<div class="banner"><small>Aucun abonnement ou prélèvement détecté pour le moment.</small></div>`
             : subs
                 .map(
                   (sub) => `
@@ -492,7 +492,7 @@ function renderSubscriptions() {
                   <span class="item-icon">${ICONS.repeat}</span>
                   <div style="min-width:0;">
                     <div class="item-title">${esc(sub.label)}</div>
-                    <small class="tnum">${esc(sub.category)} · Prochain : ${esc(
+                    <small class="tnum">${esc(sub.cadence || "Mensuel")} · ${esc(sub.category)} · Prochain : ${esc(
                     sub.nextDate.split("-").reverse().join("/")
                   )}</small>
                   </div>
@@ -591,7 +591,7 @@ function renderSettings() {
           ? `<button class="btn btn-danger" id="btn-clear-all">Effacer toutes les données</button>`
           : ""
       }
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v8</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v9</small>
     </section>
   `;
 }

@@ -74,8 +74,9 @@ export const SAVINGS_CATEGORY = "Épargne/Virements internes";
 export function normalizeLabel(label) {
   return foldText(label)
     .replace(/^(carte|cb|paiement cb|prlv|prelevement|sepa|vir|virement)\s+/g, "")
+    .replace(/\b(sepa|ref|mandat|id|ech)\b\s*[:#-]?\s*[a-z0-9-]+/g, "")
     .replace(/\b\d{2}\/\d{2}(\/\d{2,4})?\b/g, "")
-    .replace(/\b\d{4,}\b/g, "")
+    .replace(/\b\d{3,}\b/g, "")
     .replace(/\s+/g, " ")
     .trim() || foldText(label);
 }
@@ -143,6 +144,7 @@ export function buildDataset(sources, prefs) {
         category,
         bankCat: r.bankCat || "",
         ref: r.ref || "",
+        isPrlv: /\b(prlv|prelevement|sepa|abonnement|abo|echeance)\b/i.test(foldText(r.label)),
         sourceName: src.name,
         recurring: false,
       });
@@ -155,7 +157,7 @@ export function buildDataset(sources, prefs) {
   const recFlags = prefs.recFlags || {};
   const byNorm = new Map();
   for (const t of txs) {
-    if (t.flow !== "exp") continue;
+    if (t.flow !== "exp" || t.category === SAVINGS_CATEGORY) continue;
     if (!byNorm.has(t.norm)) byNorm.set(t.norm, []);
     byNorm.get(t.norm).push(t);
   }
@@ -167,25 +169,80 @@ export function buildDataset(sources, prefs) {
     const manual = recFlags[norm];
     if (manual === false) continue;
 
-    const months = new Set(list.map((t) => t.month));
-    const amounts = list.map((t) => Math.abs(t.amount));
+    const sortedAsc = [...list].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    const months = new Set(sortedAsc.map((t) => t.month));
+    const amounts = sortedAsc.map((t) => Math.abs(t.amount));
     const avg = amounts.reduce((a, b) => a + b, 0) / amounts.length;
     const maxDev = Math.max(...amounts.map((a) => Math.abs(a - avg) / Math.max(1, avg)));
+    const maxAbsDiff = Math.max(...amounts.map((a) => Math.abs(a - avg)));
 
-    const isAuto = months.size >= 2 && maxDev <= 0.15;
+    const isPrlv = sortedAsc.some((t) => t.isPrlv);
+    const last = sortedAsc[sortedAsc.length - 1];
+    const isFixedCat = FIXED_CATEGORIES.has(last.category);
+
+    // Intervalles en jours entre opérations consécutives
+    const gaps = [];
+    for (let i = 1; i < sortedAsc.length; i++) {
+      const d1 = new Date(sortedAsc[i - 1].date + "T00:00:00");
+      const d2 = new Date(sortedAsc[i].date + "T00:00:00");
+      const days = Math.round((d2 - d1) / 86400000);
+      if (days > 0) gaps.push(days);
+    }
+    gaps.sort((a, b) => a - b);
+    const medianGap = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 30;
+
+    let cadence = "Mensuel";
+    let periodMonths = 1;
+    let validCadence = false;
+    if (medianGap >= 24 && medianGap <= 37) {
+      cadence = "Mensuel";
+      periodMonths = 1;
+      validCadence = true;
+    } else if (medianGap >= 52 && medianGap <= 68) {
+      cadence = "Bimestriel";
+      periodMonths = 2;
+      validCadence = true;
+    } else if (medianGap >= 80 && medianGap <= 100) {
+      cadence = "Trimestriel";
+      periodMonths = 3;
+      validCadence = true;
+    } else if (medianGap >= 350 && medianGap <= 380) {
+      cadence = "Annuel";
+      periodMonths = 12;
+      validCadence = true;
+    }
+
+    // Rejeter les dépenses fréquentes (courses, resto) qui reviennent plusieurs fois par mois
+    const opsPerMonth = sortedAsc.length / Math.max(1, months.size);
+    const tooFrequent = opsPerMonth > 1.4 && !isPrlv;
+
+    const allMonthsCount = new Set(txs.map((t) => t.month)).size;
+    let isAuto = false;
+    if (allMonthsCount === 1 && isPrlv && sortedAsc.length <= 2) {
+      isAuto = true;
+    } else if (months.size >= 2 && validCadence && !tooFrequent) {
+      if (isPrlv || isFixedCat) {
+        isAuto = maxDev <= 0.25;
+      } else {
+        // Paiement CB hors catégorie fixe : exiger un montant quasi identique (<= 5% ou <= 1 €)
+        isAuto = maxDev <= 0.05 || maxAbsDiff <= 1;
+      }
+    }
+
     if (manual === true || isAuto) {
       recurringNorms.add(norm);
-      const sorted = [...list].sort((a, b) => (a.date < b.date ? 1 : -1));
-      const last = sorted[0];
-      const nextDate = estimateNextDate(last.date);
+      const nextDate = estimateNextDate(last.date, periodMonths);
       subscriptions.push({
         norm,
         label: last.label,
         category: last.category,
         amount: Math.abs(last.amount),
+        monthlyCost: Math.abs(last.amount) / periodMonths,
+        cadence,
+        periodMonths,
         lastDate: last.date,
         nextDate,
-        count: list.length,
+        count: sortedAsc.length,
         monthsCount: months.size,
       });
     }
@@ -203,9 +260,9 @@ export function buildDataset(sources, prefs) {
   return { txs, subscriptions, allMonths };
 }
 
-function estimateNextDate(isoDate) {
+function estimateNextDate(isoDate, periodMonths = 1) {
   const dt = new Date(isoDate + "T00:00:00");
-  dt.setMonth(dt.getMonth() + 1);
+  dt.setMonth(dt.getMonth() + periodMonths);
   return dt.toISOString().slice(0, 10);
 }
 
