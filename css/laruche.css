@@ -310,6 +310,27 @@ small, .muted {
   justify-content: center;
   flex-shrink: 0;
 }
+.item-icon.in {
+  background: rgba(34, 197, 94, 0.12);
+  border-color: rgba(34, 197, 94, 0.28);
+}
+.item-icon.bad {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.28);
+  color: var(--bad);
+}
+
+.lr-card-hero.ok-ring {
+  border-color: rgba(34, 197, 94, 0.30);
+}
+.lr-card-hero.bad-ring {
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.banner.bad-ring {
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.06);
+}
 
 .item-title {
   font-weight: 600;
@@ -502,6 +523,7 @@ input:focus, select:focus, textarea:focus {
 .lr-nav-btn.active {
   color: var(--text);
   background: var(--card-hover);
+  border: 1px solid var(--line);
 }
 
 html.modal-open,

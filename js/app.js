@@ -327,12 +327,12 @@ function renderOverview() {
     ${renderPeriodBar()}
 
     <section class="lr-section">
-      <div class="lr-card-hero">
+      <div class="lr-card-hero ${rtlCls ? rtlCls + "-ring" : ""}">
         <h2>Reste à vivre</h2>
         <div class="lr-hero-val ${rtlCls}">${esc(fmtAmount(s.remainingToLive, isPriv, true))}</div>
-        <small class="tnum">Revenus ${esc(fmtAmount(s.totalInc, isPriv))} · Solde ${esc(
-    fmtAmount(s.balance, isPriv, true)
-  )} · Épargne ${esc(rateTxt)}</small>
+        <small class="tnum">Revenus <span class="ok">${esc(fmtAmount(s.totalInc, isPriv))}</span> · Solde <span class="${
+    s.balance >= 0 ? "ok" : "bad"
+  }">${esc(fmtAmount(s.balance, isPriv, true))}</span> · Épargne ${esc(rateTxt)}</small>
       </div>
 
       ${
@@ -462,7 +462,7 @@ function renderOverview() {
                   (t) => `
                 <div class="item" data-tx-id="${esc(t.id)}">
                   <div class="item-left">
-                    <span class="item-icon">${ICONS.out}</span>
+                    <span class="item-icon bad">${ICONS.out}</span>
                     <div style="min-width:0;">
                       <div class="item-title">${esc(t.label)}</div>
                       <small>${esc(t.date.split("-").reverse().join("/"))} · ${esc(t.category)}</small>
@@ -554,7 +554,7 @@ function renderTransactions() {
                   (t) => `
                 <div class="item" data-tx-id="${esc(t.id)}">
                   <div class="item-left">
-                    <span class="item-icon">${t.flow === "inc" ? ICONS.in : ICONS.out}</span>
+                    <span class="item-icon ${t.flow === "inc" ? "in" : ""}">${t.flow === "inc" ? ICONS.in : ICONS.out}</span>
                     <div style="min-width:0;">
                       <div class="item-title">${esc(t.label)}</div>
                       <small>${esc(t.date.split("-").reverse().join("/"))} · ${esc(t.category)}${
@@ -668,7 +668,7 @@ function renderSubscriptions() {
 
   const increases = state.dataset.priceIncreases || [];
   const increasesBanner = increases.length
-    ? `<div class="banner" style="flex-direction:column;align-items:stretch;gap:6px;">
+    ? `<div class="banner bad-ring" style="flex-direction:column;align-items:stretch;gap:6px;">
         <h2 style="color:var(--bad);">Hausses de tarif détectées</h2>
         ${increases
           .map(
@@ -856,7 +856,7 @@ function renderSettings() {
           : ""
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v22</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v23</small>
     </section>
   `;
 }
