@@ -226,8 +226,9 @@ div[data-testid="stVerticalBlockBorderWrapper"] {
     background: var(--card) !important;
     border: 1px solid var(--line) !important;
     border-radius: 20px !important;
-    padding: 14px 16px !important;
+    padding: 12px 14px !important;
     box-shadow: none !important;
+    overflow: visible !important;
     transition: border-color 0.15s ease, background-color 0.15s ease !important;
 }
 div[data-testid="stVerticalBlockBorderWrapper"]:hover {
@@ -235,30 +236,46 @@ div[data-testid="stVerticalBlockBorderWrapper"]:hover {
     border-color: var(--line) !important;
 }
 
-/* Métriques & Chiffres tabulaires */
+/* Métriques & Chiffres tabulaires (jamais tronqués) */
+div[data-testid="stMetric"],
+div[data-testid="stMetric"] > div {
+    overflow: visible !important;
+}
 div[data-testid="stMetricValue"],
 div[data-testid="stMetricValue"] > div,
+div[data-testid="stMetricValue"] [data-testid="stMarkdownContainer"] p,
 .tabular-nums {
     font-variant-numeric: tabular-nums !important;
     font-weight: 700 !important;
     letter-spacing: -0.02em !important;
     color: var(--text) !important;
+    font-size: clamp(1.05rem, 2.6vw, 1.45rem) !important;
+    line-height: 1.2 !important;
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    word-break: break-word !important;
 }
 div[data-testid="stMetricLabel"],
+div[data-testid="stMetricLabel"] > div,
 div[data-testid="stMetricLabel"] p {
     text-transform: uppercase !important;
-    font-size: 0.78rem !important;
+    font-size: 0.74rem !important;
     font-weight: 600 !important;
-    letter-spacing: 0.08em !important;
+    letter-spacing: 0.06em !important;
     color: var(--muted) !important;
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
 }
 .lr-hero-value {
-    font-size: 2.4rem;
+    font-size: clamp(1.65rem, 5vw, 2.4rem);
     font-weight: 700;
     letter-spacing: 0.02em;
     font-variant-numeric: tabular-nums;
     line-height: 1.15;
     color: var(--text);
+    word-break: break-word;
 }
 .lr-hero-value.ok { color: var(--ok); }
 .lr-hero-value.bad { color: var(--bad); }
@@ -266,7 +283,7 @@ div[data-testid="stMetricLabel"] p {
 /* Grille cartes CSS utilitaire */
 .lr-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
     gap: 12px;
 }
 .lr-card {
