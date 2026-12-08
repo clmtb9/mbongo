@@ -138,6 +138,7 @@ export function buildDataset(sources, prefs) {
 
       const { category, catReason } = categorizeRow(norm, r.amount, r.bankCat, tid, prefs);
       const tags = (prefs.tags && (prefs.tags[tid] || prefs.tags[norm])) || [];
+      const refundCat = r.amount > 0 && prefs.refunds ? (prefs.refunds[tid] || prefs.refunds[norm] || "") : "";
       const month = r.date.slice(0, 7);
       txs.push({
         id: tid,
@@ -150,6 +151,7 @@ export function buildDataset(sources, prefs) {
         category,
         catReason,
         tags,
+        refundCat,
         bankCat: r.bankCat || "",
         ref: r.ref || "",
         isPrlv: /\b(prlv|prelevement|sepa|abonnement|abo|echeance)\b/i.test(foldText(r.label)),
@@ -428,12 +430,21 @@ export function computeForecast(txs, subscriptions, month) {
 export function computeSummary(txs, selectedMonth) {
   const scoped = selectedMonth === "ALL" ? txs : txs.filter((t) => t.month === selectedMonth);
   const exp = scoped.filter((t) => t.flow === "exp" && t.category !== SAVINGS_CATEGORY);
-  const inc = scoped.filter((t) => t.flow === "inc");
+  const refunds = scoped.filter((t) => t.flow === "inc" && t.refundCat);
+  const inc = scoped.filter((t) => t.flow === "inc" && !t.refundCat);
 
-  const totalExp = exp.reduce((s, t) => s + Math.abs(t.amount), 0);
+  const refundByCat = new Map();
+  let refundsTotal = 0;
+  for (const r of refunds) {
+    refundByCat.set(r.refundCat, (refundByCat.get(r.refundCat) || 0) + r.amount);
+    refundsTotal += r.amount;
+  }
+
+  const rawTotalExp = exp.reduce((s, t) => s + Math.abs(t.amount), 0);
+  const totalExp = Math.max(0, rawTotalExp - refundsTotal);
   const totalInc = inc.reduce((s, t) => s + t.amount, 0);
   const recurringExp = exp.filter((t) => t.recurring).reduce((s, t) => s + Math.abs(t.amount), 0);
-  const oneshotExp = totalExp - recurringExp;
+  const oneshotExp = Math.max(0, totalExp - recurringExp);
   const fixedExp = exp
     .filter((t) => t.recurring || FIXED_CATEGORIES.has(t.category))
     .reduce((s, t) => s + Math.abs(t.amount), 0);
@@ -446,6 +457,11 @@ export function computeSummary(txs, selectedMonth) {
   for (const t of exp) {
     byCatMap.set(t.category, (byCatMap.get(t.category) || 0) + Math.abs(t.amount));
   }
+  for (const [cat, refAmt] of refundByCat.entries()) {
+    if (byCatMap.has(cat)) {
+      byCatMap.set(cat, Math.max(0, byCatMap.get(cat) - refAmt));
+    }
+  }
   const categories = Array.from(byCatMap.entries())
     .map(([name, total]) => ({ name, total, pct: totalExp > 0 ? (total / totalExp) * 100 : 0 }))
     .sort((a, b) => b.total - a.total);
@@ -454,6 +470,7 @@ export function computeSummary(txs, selectedMonth) {
     scoped,
     exp,
     inc,
+    refundsTotal,
     totalExp,
     totalInc,
     recurringExp,
@@ -473,6 +490,8 @@ export function monthlySeries(txs) {
     const row = map.get(t.month);
     if (t.flow === "exp" && t.category !== SAVINGS_CATEGORY) {
       row.exp += Math.abs(t.amount);
+    } else if (t.flow === "inc" && t.refundCat) {
+      row.exp = Math.max(0, row.exp - t.amount);
     } else if (t.flow === "inc") {
       row.inc += t.amount;
     }

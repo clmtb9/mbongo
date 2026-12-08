@@ -309,6 +309,15 @@ function renderOverview() {
   const upcomingSubs = state.dataset.subscriptions.filter((s) => s.active).slice(0, 4);
   const series = monthlySeries(state.dataset.txs);
   const latestMonth = state.dataset.allMonths[state.dataset.allMonths.length - 1];
+  const selIdx = state.dataset.allMonths.indexOf(state.selectedMonth);
+  const prevMonth = state.selectedMonth !== "ALL" && selIdx > 0 ? state.dataset.allMonths[selIdx - 1] : null;
+  const prevSummary = prevMonth ? computeSummary(state.dataset.txs, prevMonth) : null;
+  const prevCatMap = prevSummary ? new Map(prevSummary.categories.map((c) => [c.name, c.total])) : null;
+  const expDeltaPct =
+    prevSummary && prevSummary.totalExp > 0
+      ? ((s.totalExp / prevSummary.totalExp) - 1) * 100
+      : null;
+
   const forecast = state.selectedMonth === latestMonth
     ? computeForecast(state.dataset.txs, state.dataset.subscriptions, latestMonth)
     : null;
@@ -352,7 +361,11 @@ function renderOverview() {
         <div class="lr-card">
           <h2>Dépenses</h2>
           <div class="lr-card-val">${esc(fmtAmount(s.totalExp, isPriv))}</div>
-          <small>${s.exp.length} opérations</small>
+          <small>${s.exp.length} op.${
+    expDeltaPct !== null
+      ? ` · <span class="${expDeltaPct > 0 ? "bad" : "ok"}">${expDeltaPct >= 0 ? "+" : ""}${expDeltaPct.toFixed(0)} %</span>`
+      : ""
+  }</small>
         </div>
         <div class="lr-card">
           <h2>Abonnements</h2>
@@ -408,6 +421,8 @@ function renderOverview() {
             const b = Number(budgets[cat.name] || 0);
             const ratio = b > 0 ? Math.min(100, (cat.total / b) * 100) : cat.pct;
             const fillCls = b > 0 ? (cat.total > b ? "bad" : "ok") : "";
+            const prevTot = prevCatMap ? prevCatMap.get(cat.name) : null;
+            const catDelta = prevTot && prevTot > 0 ? ((cat.total / prevTot) - 1) * 100 : null;
             return `
               <div class="lr-card" style="padding:12px 14px;" data-cat-filter="${esc(cat.name)}">
                 <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
@@ -415,7 +430,11 @@ function renderOverview() {
                   <span class="tnum" style="font-weight:700;">${esc(fmtAmount(cat.total, isPriv))}</span>
                 </div>
                 <div style="display:flex;justify-content:space-between;margin-top:2px;">
-                  <small>${cat.pct.toFixed(0)} % des dépenses</small>
+                  <small>${cat.pct.toFixed(0)} % des dépenses${
+                    catDelta !== null
+                      ? ` · <span class="${catDelta > 0 ? "bad" : "ok"}">${catDelta >= 0 ? "+" : ""}${catDelta.toFixed(0)} %</span>`
+                      : ""
+                  }</small>
                   ${b > 0 ? `<small class="tnum">Budget ${esc(fmtAmount(b, isPriv))}</small>` : ""}
                 </div>
                 <div class="lr-bar-track">
@@ -554,6 +573,11 @@ function renderTransactions() {
                 .join("")
         }
       </div>
+      ${
+        pool.length
+          ? `<button class="btn btn-secondary" id="btn-export-tx-csv" style="margin-top:4px;">Exporter cette sélection (.csv)</button>`
+          : ""
+      }
     </section>
   `;
 }
@@ -708,6 +732,11 @@ function renderSubscriptions() {
                 .join("")
         }
       </div>
+      ${
+        pool.length
+          ? `<button class="btn btn-secondary" id="btn-export-tx-csv" style="margin-top:4px;">Exporter cette sélection (.csv)</button>`
+          : ""
+      }
     </section>
   `;
 }
@@ -721,6 +750,9 @@ function renderSettings() {
     ])
   );
   const budgets = state.prefs.budgets || {};
+  const customRules = state.prefs.rules || {};
+  const ruleCat = state.ruleEditCat || allCats[0];
+  const customKws = customRules[ruleCat] || [];
 
   return `
     <section class="lr-section">
@@ -784,6 +816,37 @@ function renderSettings() {
     </section>
 
     <section class="lr-section">
+      <h2>Règles par mots-clés</h2>
+      <details class="lr-card" style="padding:14px 16px;" ${state._rulesOpen ? "open" : ""}>
+        <summary style="cursor:pointer;font-weight:600;list-style:none;display:flex;justify-content:space-between;align-items:center;">
+          <span>Mots-clés personnalisés</span>
+          <small>${Object.values(customRules).reduce((s, a) => s + a.length, 0)} règle(s)</small>
+        </summary>
+        <div style="margin-top:12px;display:flex;flex-direction:column;gap:10px;">
+          <select id="rule-cat-select">
+            ${allCats.map((c) => `<option value="${esc(c)}" ${c === ruleCat ? "selected" : ""}>${esc(c)}</option>`).join("")}
+          </select>
+          <div style="display:flex;gap:8px;">
+            <input type="text" id="rule-kw-input" placeholder="Ajouter un mot-clé (ex. picard)" />
+            <button class="btn btn-primary" id="rule-kw-add" type="button" style="flex-shrink:0;">Ajouter</button>
+          </div>
+          ${
+            customKws.length
+              ? `<div style="display:flex;flex-wrap:wrap;gap:6px;">
+                  ${customKws
+                    .map(
+                      (kw) =>
+                        `<button class="lr-chip" data-del-kw="${esc(kw)}" title="Supprimer">${esc(kw)} ×</button>`
+                    )
+                    .join("")}
+                </div>`
+              : `<small>Aucun mot-clé personnalisé pour cette catégorie (les règles par défaut restent actives).</small>`
+          }
+        </div>
+      </details>
+    </section>
+
+    <section class="lr-section">
       <h2>Sauvegarde locale</h2>
       <div class="lr-grid">
         <button class="btn btn-secondary" id="btn-export-json">Exporter (.json)</button>
@@ -798,7 +861,7 @@ function renderSettings() {
           : ""
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v19</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v20</small>
     </section>
   `;
 }
@@ -896,7 +959,19 @@ function openTxModal(tx) {
         <span>Marquer comme abonnement récurrent</span>
         <input type="checkbox" id="modal-rec-toggle" ${tx.recurring ? "checked" : ""} style="width:18px;height:18px;" />
       </div>`
-        : ""
+        : `
+      <div>
+        <h2 style="margin-bottom:6px;">Remboursement</h2>
+        <select id="modal-refund-select">
+          <option value="">Non (revenu normal)</option>
+          ${[...Object.keys(DEFAULT_EXPENSE_RULES), ...Object.keys(state.prefs.rules || {})]
+            .filter((v, i, a) => a.indexOf(v) === i)
+            .map(
+              (c) => `<option value="${esc(c)}" ${c === tx.refundCat ? "selected" : ""}>Déduire de : ${esc(c)}</option>`
+            )
+            .join("")}
+        </select>
+      </div>`
     }
 
     ${
@@ -936,6 +1011,7 @@ function openTxModal(tx) {
   const newCatBtn = document.getElementById("modal-new-cat-btn");
   const tagsInput = document.getElementById("modal-tags-input");
   const recEl = document.getElementById("modal-rec-toggle");
+  const refundEl = document.getElementById("modal-refund-select");
 
   const applyCategory = (pickedCat) => {
     state.prefs.corrections = state.prefs.corrections || {};
@@ -1007,6 +1083,17 @@ function openTxModal(tx) {
       savePrefs(state.prefs);
       rebuild();
       toast(recEl.checked ? "Marqué récurrent" : "Marqué ponctuel");
+    };
+  }
+
+  if (refundEl) {
+    refundEl.onchange = () => {
+      state.prefs.refunds = state.prefs.refunds || {};
+      if (refundEl.value) state.prefs.refunds[tx.norm] = refundEl.value;
+      else delete state.prefs.refunds[tx.norm];
+      savePrefs(state.prefs);
+      rebuild();
+      toast(refundEl.value ? `Remboursement → ${refundEl.value}` : "Revenu normal");
     };
   }
 
@@ -1162,6 +1249,89 @@ function bindViewEvents() {
       if (val > 0) state.prefs.budgets[el.dataset.budgetCat] = val;
       else delete state.prefs.budgets[el.dataset.budgetCat];
       savePrefs(state.prefs);
+    };
+  });
+
+  const btnExportCsv = document.getElementById("btn-export-tx-csv");
+  if (btnExportCsv) {
+    btnExportCsv.onclick = () => {
+      let pool = state.selectedMonth === "ALL"
+        ? state.dataset.txs
+        : state.dataset.txs.filter((t) => t.month === state.selectedMonth);
+      if (state.flowFilter === "exp") pool = pool.filter((t) => t.flow === "exp");
+      else if (state.flowFilter === "inc") pool = pool.filter((t) => t.flow === "inc");
+      else if (state.flowFilter === "other") pool = pool.filter((t) => t.category === "Autre");
+      if (state.categoryFilter !== "ALL") pool = pool.filter((t) => t.category === state.categoryFilter);
+      const q = state.searchQuery.trim().toLowerCase();
+      if (q) {
+        const qTag = q.startsWith("#") ? q.slice(1) : q;
+        pool = pool.filter(
+          (t) =>
+            t.label.toLowerCase().includes(q) ||
+            t.category.toLowerCase().includes(q) ||
+            t.date.includes(q) ||
+            t.amount.toFixed(2).includes(q) ||
+            (t.tags && t.tags.some((tg) => tg.toLowerCase().includes(qTag)))
+        );
+      }
+      const header = "Date;Libellé;Catégorie;Montant;Tags;Source";
+      const lines = pool.map(
+        (t) =>
+          `${t.date};"${t.label.replace(/"/g, '""')}";"${t.category}";${t.amount.toFixed(2).replace(".", ",")};"${(t.tags || []).join(", ")}";"${t.sourceName}"`
+      );
+      const csv = "\uFEFF" + [header, ...lines].join("\r\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `mbongo_operations_${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      toast(`${pool.length} opérations exportées`);
+    };
+  }
+
+  const ruleCatSel = document.getElementById("rule-cat-select");
+  if (ruleCatSel) {
+    ruleCatSel.onchange = (e) => {
+      state.ruleEditCat = e.target.value;
+      state._rulesOpen = true;
+      render();
+    };
+  }
+  const ruleKwInput = document.getElementById("rule-kw-input");
+  const ruleKwAdd = document.getElementById("rule-kw-add");
+  if (ruleKwAdd && ruleKwInput) {
+    const addKw = () => {
+      const kw = ruleKwInput.value.trim().toLowerCase();
+      if (!kw) return;
+      const cat = state.ruleEditCat || Object.keys(DEFAULT_EXPENSE_RULES)[0];
+      state.prefs.rules = state.prefs.rules || {};
+      state.prefs.rules[cat] = state.prefs.rules[cat] || [];
+      if (!state.prefs.rules[cat].includes(kw)) {
+        state.prefs.rules[cat].push(kw);
+        savePrefs(state.prefs);
+        state._rulesOpen = true;
+        rebuild();
+        toast(`Mot-clé « ${kw} » ajouté`);
+      }
+    };
+    ruleKwAdd.onclick = addKw;
+    ruleKwInput.onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addKw();
+      }
+    };
+  }
+  document.querySelectorAll("[data-del-kw]").forEach((el) => {
+    el.onclick = () => {
+      const cat = state.ruleEditCat || Object.keys(DEFAULT_EXPENSE_RULES)[0];
+      const list = (state.prefs.rules && state.prefs.rules[cat]) || [];
+      state.prefs.rules[cat] = list.filter((k) => k !== el.dataset.delKw);
+      savePrefs(state.prefs);
+      state._rulesOpen = true;
+      rebuild();
+      toast("Mot-clé supprimé");
     };
   });
 
