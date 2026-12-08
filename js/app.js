@@ -43,6 +43,7 @@ const state = {
   selectedMonth: "ALL",
   searchQuery: "",
   flowFilter: "ALL",
+  categoryFilter: "ALL",
 };
 
 function esc(str) {
@@ -389,9 +390,17 @@ function renderTransactions() {
     ? state.dataset.txs
     : state.dataset.txs.filter((t) => t.month === state.selectedMonth);
 
+  const allCats = Array.from(new Set(state.dataset.txs.map((t) => t.category))).sort((a, b) =>
+    a.localeCompare(b, "fr")
+  );
+
   if (state.flowFilter === "exp") pool = pool.filter((t) => t.flow === "exp");
   else if (state.flowFilter === "inc") pool = pool.filter((t) => t.flow === "inc");
   else if (state.flowFilter === "other") pool = pool.filter((t) => t.category === "Autre");
+
+  if (state.categoryFilter !== "ALL") {
+    pool = pool.filter((t) => t.category === state.categoryFilter);
+  }
 
   const q = state.searchQuery.trim().toLowerCase();
   if (q) {
@@ -407,9 +416,20 @@ function renderTransactions() {
   return `
     ${renderPeriodBar()}
     <section class="lr-section">
-      <input type="search" id="tx-search" placeholder="Rechercher (libellé, catégorie, montant…)" value="${esc(
-        state.searchQuery
-      )}" />
+      <div style="display:grid;grid-template-columns:1fr;gap:8px;">
+        <input type="search" id="tx-search" placeholder="Rechercher (libellé, catégorie, montant…)" value="${esc(
+          state.searchQuery
+        )}" />
+        <select id="tx-cat-select" aria-label="Filtrer par catégorie">
+          <option value="ALL" ${state.categoryFilter === "ALL" ? "selected" : ""}>Toutes les catégories</option>
+          ${allCats
+            .map(
+              (c) =>
+                `<option value="${esc(c)}" ${state.categoryFilter === c ? "selected" : ""}>${esc(c)}</option>`
+            )
+            .join("")}
+        </select>
+      </div>
       <div class="lr-period-bar">
         ${[
           ["ALL", "Toutes"],
@@ -595,7 +615,7 @@ function renderSettings() {
           ? `<button class="btn btn-danger" id="btn-clear-all">Effacer toutes les données</button>`
           : ""
       }
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v10</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v11</small>
     </section>
   `;
 }
@@ -683,11 +703,21 @@ function bindViewEvents() {
 
   document.querySelectorAll("[data-cat-filter]").forEach((el) => {
     el.onclick = () => {
-      state.searchQuery = el.dataset.catFilter;
+      state.categoryFilter = el.dataset.catFilter;
+      state.searchQuery = "";
+      state.flowFilter = "ALL";
       state.tab = "txs";
       render();
     };
   });
+
+  const catSelect = document.getElementById("tx-cat-select");
+  if (catSelect) {
+    catSelect.onchange = (e) => {
+      state.categoryFilter = e.target.value;
+      render();
+    };
+  }
 
   document.querySelectorAll("[data-flow]").forEach((el) => {
     el.onclick = () => {
