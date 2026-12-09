@@ -453,6 +453,9 @@ export function buildDataset(sources, prefs) {
         ref: r.ref || "",
         isPrlv: /\b(prlv|prelevement|sepa|abonnement|abo|echeance)\b/i.test(foldText(r.label)),
         sourceName: src.name,
+        sourceId: src.id,
+        account: r.account || src.account || "Compte principal",
+        isManual: !!src.isManual,
         recurring: false,
       });
     }
@@ -635,8 +638,11 @@ function addDaysISO(isoDate, days) {
   });
 
   const allMonths = Array.from(new Set(txs.map((t) => t.month))).sort();
+  const allAccounts = Array.from(new Set(txs.map((t) => t.account))).sort((a, b) =>
+    a.localeCompare(b, "fr")
+  );
   const priceIncreases = detectPriceIncreases(subscriptions);
-  return { txs, subscriptions, priceIncreases, allMonths };
+  return { txs, subscriptions, priceIncreases, allMonths, allAccounts };
 }
 
 function detectPriceIncreases(subscriptions) {
@@ -800,6 +806,140 @@ export function monthlySeries(txs, prefs = {}) {
     }
   }
   return Array.from(map.values()).sort((a, b) => (a.month < b.month ? -1 : 1)).slice(-6);
+}
+
+export function categoryMonthlySeries(txs, category) {
+  const months = Array.from(new Set(txs.map((t) => t.month))).sort().slice(-6);
+  const map = new Map(months.map((m) => [m, 0]));
+  for (const t of txs) {
+    if (!map.has(t.month)) continue;
+    if (t.category === category) {
+      map.set(t.month, map.get(t.month) + Math.abs(t.amount));
+    } else if (t.flow === "inc" && t.refundCat === category) {
+      map.set(t.month, Math.max(0, map.get(t.month) - t.amount));
+    }
+  }
+  const series = months.map((month) => ({ month, total: map.get(month) || 0 }));
+  const sum = series.reduce((acc, d) => acc + d.total, 0);
+  const avg = series.length ? sum / series.length : 0;
+  return { series, avg };
+}
+
+function resolveRefDateISO(txs, referenceDateISO = null) {
+  if (referenceDateISO) return referenceDateISO;
+  const today = new Date().toISOString().slice(0, 10);
+  if (!txs || !txs.length) return today;
+  const maxTxDate = txs[0].date;
+  const diffDays = Math.abs(
+    Math.round((new Date(today + "T00:00:00") - new Date(maxTxDate + "T00:00:00")) / 86400000)
+  );
+  return diffDays <= 45 ? today : maxTxDate;
+}
+
+export function getUpcomingAnnualRenewals(subscriptions, txs = [], referenceDateISO = null, horizonDays = 30) {
+  const refISO = resolveRefDateISO(txs, referenceDateISO);
+  const refMs = new Date(refISO + "T00:00:00").getTime();
+  const res = [];
+  for (const s of subscriptions) {
+    if (!s.active || s.cadence !== "Annuelle") continue;
+    const nextMs = new Date(s.nextDate + "T00:00:00").getTime();
+    const daysUntil = Math.round((nextMs - refMs) / 86400000);
+    if (daysUntil >= -7 && daysUntil <= horizonDays) {
+      res.push({ ...s, daysUntil });
+    }
+  }
+  return res.sort((a, b) => a.daysUntil - b.daysUntil);
+}
+
+export function computeUpcomingCalendar(txs, subscriptions, referenceDateISO = null) {
+  const refISO = resolveRefDateISO(txs, referenceDateISO);
+  const targetMonth = refISO.slice(0, 7);
+  const [y, m] = targetMonth.split("-").map(Number);
+  const lastDay = new Date(y, m, 0).getDate();
+  const monthStart = `${targetMonth}-01`;
+  const monthEnd = `${targetMonth}-${String(lastDay).padStart(2, "0")}`;
+
+  const paidNorms = new Set(
+    txs.filter((t) => t.month === targetMonth && t.flow === "exp" && t.recurring).map((t) => t.norm)
+  );
+
+  const upcomingItems = [];
+  let totalPaid = 0;
+
+  for (const s of subscriptions) {
+    if (!s.active) continue;
+    const gap = Math.max(7, s.medianGap || 30);
+    if (paidNorms.has(s.norm)) {
+      totalPaid += s.amount;
+    }
+
+    // Projeter les dates d'échéance dans le mois en cours à partir de nextDate
+    let d = s.nextDate;
+    let guard = 0;
+    while (d < monthStart && guard < 60) {
+      const dt = new Date(d + "T00:00:00");
+      dt.setDate(dt.getDate() + gap);
+      d = dt.toISOString().slice(0, 10);
+      guard++;
+    }
+    while (d <= monthEnd && guard < 120) {
+      if (d >= refISO || !paidNorms.has(s.norm)) {
+        upcomingItems.push({
+          date: d,
+          norm: s.norm,
+          label: s.label,
+          category: s.category,
+          cadence: s.cadence,
+          amount: s.amount,
+          overdue: d < refISO,
+        });
+      }
+      const dt = new Date(d + "T00:00:00");
+      dt.setDate(dt.getDate() + gap);
+      d = dt.toISOString().slice(0, 10);
+      guard++;
+    }
+  }
+
+  upcomingItems.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : b.amount - a.amount));
+
+  // Regrouper par semaine (Lundi → Dimanche)
+  const weekMap = new Map();
+  for (const item of upcomingItems) {
+    const dt = new Date(item.date + "T00:00:00");
+    const dayOfWeek = (dt.getDay() + 6) % 7; // 0 = Lundi
+    const mon = new Date(dt);
+    mon.setDate(dt.getDate() - dayOfWeek);
+    const sun = new Date(mon);
+    sun.setDate(mon.getDate() + 6);
+    const startISO = mon.toISOString().slice(0, 10);
+    const endISO = sun.toISOString().slice(0, 10);
+    if (!weekMap.has(startISO)) {
+      const fmtD = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+      weekMap.set(startISO, {
+        startDate: startISO,
+        endDate: endISO,
+        label: `Semaine du ${fmtD(startISO)} au ${fmtD(endISO)}`,
+        total: 0,
+        items: [],
+      });
+    }
+    const w = weekMap.get(startISO);
+    w.total += item.amount;
+    w.items.push(item);
+  }
+
+  const weeks = Array.from(weekMap.values()).sort((a, b) => (a.startDate < b.startDate ? -1 : 1));
+  const totalRemaining = upcomingItems.reduce((sum, x) => sum + x.amount, 0);
+
+  return {
+    month: targetMonth,
+    refDate: refISO,
+    totalRemaining,
+    totalPaid,
+    countRemaining: upcomingItems.length,
+    weeks,
+  };
 }
 
 export function fmtAmount(val, isPrivate = false, signed = false) {

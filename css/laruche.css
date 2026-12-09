@@ -178,6 +178,7 @@ small, .muted {
 
 .ok { color: var(--ok); }
 .bad { color: var(--bad); }
+.warn { color: #f59e0b; }
 
 /* Période */
 .lr-period-bar {
@@ -331,6 +332,30 @@ small, .muted {
   border-color: rgba(239, 68, 68, 0.35);
   background: rgba(239, 68, 68, 0.06);
 }
+.banner.warn-ring {
+  border-color: rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.07);
+}
+
+.item.selected {
+  border-color: var(--accent);
+  background: var(--card-hover);
+}
+
+.lr-batch-bar {
+  position: sticky;
+  top: 64px;
+  z-index: 20;
+  background: var(--card);
+  border: 1px solid var(--accent);
+  border-radius: 14px;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 
 .item-title {
   font-weight: 600;
@@ -388,6 +413,7 @@ small, .muted {
 }
 .lr-bar-fill.ok { background: var(--ok); }
 .lr-bar-fill.bad { background: var(--bad); }
+.lr-bar-fill.warn { background: #f59e0b; }
 
 /* Boutons & Inputs (12px) */
 .btn {
@@ -444,6 +470,7 @@ small, .muted {
 input[type="text"],
 input[type="search"],
 input[type="number"],
+input[type="date"],
 select,
 textarea {
   width: 100%;
@@ -569,6 +596,8 @@ body.modal-open {
 .lr-modal .opt,
 .lr-modal .banner,
 .lr-modal input[type="text"],
+.lr-modal input[type="number"],
+.lr-modal input[type="date"],
 .lr-modal select,
 .lr-modal .lr-select-btn {
   background: var(--bg);

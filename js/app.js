@@ -13,8 +13,10 @@ import {
   addCategory,
   addKeywordRule,
   buildDataset,
+  categoryMonthlySeries,
   computeForecast,
   computeSummary,
+  computeUpcomingCalendar,
   DEFAULT_FALLBACK_EXPENSE,
   DEFAULT_FALLBACK_INCOME,
   deleteCategory,
@@ -23,6 +25,7 @@ import {
   fmtMonthLabel,
   getCategories,
   getEffectiveDefaultName,
+  getUpcomingAnnualRenewals,
   hasModifiedDefaultCategories,
   isFixedCategory,
   isSavingsCategory,
@@ -47,6 +50,8 @@ const ICONS = {
   trash: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
   edit: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>',
   x: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+  plus: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+  calendar: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>',
   chevron: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
   check: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
   download: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
@@ -85,10 +90,31 @@ async function exportCurrentConfig() {
   toast("Sauvegarde exportée (.json)");
 }
 
-function getFilteredTransactions(respectTabFilters = true) {
-  let pool = state.selectedMonth === "ALL"
+function getScopedTxs() {
+  return state.selectedAccount === "ALL"
     ? state.dataset.txs
-    : state.dataset.txs.filter((t) => t.month === state.selectedMonth);
+    : state.dataset.txs.filter((t) => t.account === state.selectedAccount);
+}
+
+function getAllKnownAccounts() {
+  return Array.from(
+    new Set([
+      "Compte principal",
+      "Compte courant",
+      "Compte joint",
+      "Carte différée",
+      "Espèces",
+      ...(state.dataset.allAccounts || []),
+      ...(state.prefs.accounts || []),
+    ])
+  );
+}
+
+function getFilteredTransactions(respectTabFilters = true) {
+  const base = getScopedTxs();
+  let pool = state.selectedMonth === "ALL"
+    ? [...base]
+    : base.filter((t) => t.month === state.selectedMonth);
   if (respectTabFilters) {
     if (state.flowFilter === "exp") pool = pool.filter((t) => t.flow === "exp");
     else if (state.flowFilter === "inc") pool = pool.filter((t) => t.flow === "inc");
@@ -105,6 +131,16 @@ function getFilteredTransactions(respectTabFilters = true) {
           t.amount.toFixed(2).includes(q) ||
           (t.tags && t.tags.some((tg) => tg.toLowerCase().includes(qTag)))
       );
+    }
+    const sort = state.txSort || "date_desc";
+    if (sort === "date_asc") {
+      pool.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    } else if (sort === "amount_desc") {
+      pool.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+    } else if (sort === "amount_asc") {
+      pool.sort((a, b) => Math.abs(a.amount) - Math.abs(b.amount));
+    } else {
+      pool.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
     }
   }
   return pool;
@@ -383,11 +419,15 @@ const state = {
   tab: "overview",
   sources: [],
   prefs: loadPrefs(),
-  dataset: { txs: [], subscriptions: [], allMonths: [] },
+  dataset: { txs: [], subscriptions: [], allMonths: [], allAccounts: [] },
   selectedMonth: "ALL",
+  selectedAccount: "ALL",
   searchQuery: "",
   flowFilter: "ALL",
   categoryFilter: "ALL",
+  txSort: "date_desc",
+  batchMode: false,
+  batchSelected: new Set(),
   subsSubTab: "list",
   simInclHousing: false,
   simChecked: new Set(),
@@ -445,7 +485,7 @@ function updateHeader() {
   const dot = document.getElementById("status-dot");
   const txt = document.getElementById("status-text");
   dot.className = `lr-dot ${n > 0 ? "ok" : "bad"}`;
-  txt.textContent = n > 0 ? `${n} CSV` : "Aucune donnée";
+  txt.textContent = n > 0 ? `${n} source${n > 1 ? "s" : ""}` : "Aucune donnée";
 
   const privBtn = document.getElementById("btn-private");
   const isPriv = !!state.prefs.private;
@@ -461,6 +501,10 @@ function rebuild() {
   } else if (state.selectedMonth === "ALL" && months.length && !state._userPickedAll) {
     state.selectedMonth = months[months.length - 1];
   }
+  const accounts = state.dataset.allAccounts || [];
+  if (state.selectedAccount !== "ALL" && !accounts.includes(state.selectedAccount)) {
+    state.selectedAccount = "ALL";
+  }
   if (state.categoryFilter !== "ALL") {
     const validCats = new Set([
       ...getCategories("exp", state.prefs, true),
@@ -470,6 +514,13 @@ function rebuild() {
     if (!validCats.has(state.categoryFilter)) {
       state.categoryFilter = "ALL";
     }
+  }
+  if (state.batchSelected.size) {
+    const validIds = new Set(state.dataset.txs.map((t) => t.id));
+    for (const id of Array.from(state.batchSelected)) {
+      if (!validIds.has(id)) state.batchSelected.delete(id);
+    }
+    if (!state.batchSelected.size) state.batchMode = false;
   }
   updateHeader();
   render();
@@ -602,10 +653,27 @@ function renderPeriodBar() {
   `;
 }
 
+function renderAccountBar() {
+  const accounts = state.dataset.allAccounts || [];
+  if (accounts.length <= 1) return "";
+  return `
+    <div class="lr-period-bar" id="account-bar" style="margin-top:-16px;">
+      <button class="lr-chip ${state.selectedAccount === "ALL" ? "active" : ""}" data-account="ALL">Tous les comptes</button>
+      ${accounts
+        .map(
+          (acc) =>
+            `<button class="lr-chip ${state.selectedAccount === acc ? "active" : ""}" data-account="${esc(acc)}">${esc(
+              acc
+            )}</button>`
+        )
+        .join("")}
+    </div>
+  `;
+}
+
 function renderMonthlySVG(series, isPriv) {
   if (!series.length) return "";
   const maxVal = Math.max(1, ...series.flatMap((d) => [d.inc, d.exp]));
-  const w = 100 / series.length;
   return `
     <div class="lr-card">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
@@ -635,6 +703,40 @@ function renderMonthlySVG(series, isPriv) {
   `;
 }
 
+function renderCategoryEvolutionSVG(category, txs, isPriv) {
+  const { series, avg } = categoryMonthlySeries(txs, category);
+  if (!series.length) return "";
+  const maxVal = Math.max(1, ...series.map((d) => d.total));
+  return `
+    <div class="lr-card" style="padding:14px 16px;">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:10px;">
+        <small style="font-weight:600;color:var(--text);">Évolution · ${esc(category)} (${series.length} mois)</small>
+        <small class="tnum">Moy. ${esc(fmtAmount(avg, isPriv))}/mois</small>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(${series.length},1fr);gap:8px;align-items:end;height:96px;">
+        ${series
+          .map((d) => {
+            const h = d.total > 0 ? Math.max(4, Math.round((d.total / maxVal) * 68)) : 2;
+            const isSel = state.selectedMonth === d.month;
+            return `
+              <div style="display:flex;flex-direction:column;align-items:center;gap:4px;height:100%;justify-content:flex-end;" title="${esc(
+                fmtMonthLabel(d.month)
+              )} : ${isPriv ? "•••" : fmtAmount(d.total)}">
+                <div style="width:16px;height:${h}px;background:${
+                  isSel ? "var(--accent)" : d.total > 0 ? "var(--muted)" : "var(--line)"
+                };border-radius:5px;"></div>
+                <small style="font-size:0.72rem;${isSel ? "color:var(--text);font-weight:600;" : ""}">${esc(
+                  fmtMonthLabel(d.month).split(" ")[0]
+                )}</small>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    </div>
+  `;
+}
+
 function renderOverview() {
   if (!state.dataset.txs.length) {
     return `
@@ -651,17 +753,52 @@ function renderOverview() {
   }
 
   const isPriv = !!state.prefs.private;
-  const s = computeSummary(state.dataset.txs, state.selectedMonth, state.prefs);
+  const scopedTxs = getScopedTxs();
+  const s = computeSummary(scopedTxs, state.selectedMonth, state.prefs);
   const rtlCls = s.remainingToLive > 0 ? "ok" : s.remainingToLive < 0 ? "bad" : "";
   const rateTxt = s.savingsRate !== null ? `${s.savingsRate.toFixed(0)} %` : "—";
   const budgets = state.prefs.budgets || {};
 
-  const upcomingSubs = state.dataset.subscriptions.filter((s) => s.active).slice(0, 4);
-  const series = monthlySeries(state.dataset.txs, state.prefs);
+  // Alertes de dépassement / approche de budget (>= 80 %) sur le mois sélectionné
+  const budgetAlerts = state.selectedMonth !== "ALL"
+    ? s.categories
+        .map((c) => {
+          const b = Number(budgets[c.name] || 0);
+          if (b <= 0) return null;
+          const pct = (c.total / b) * 100;
+          if (pct < 80) return null;
+          return { name: c.name, total: c.total, budget: b, pct, over: c.total > b, diff: c.total - b };
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.pct - a.pct)
+    : [];
+  const hasOverBudget = budgetAlerts.some((a) => a.over);
+  const budgetAlertBanner = budgetAlerts.length
+    ? `<div class="banner ${hasOverBudget ? "bad-ring" : "warn-ring"}" style="flex-direction:column;align-items:stretch;gap:6px;">
+        <h2 style="color:${hasOverBudget ? "var(--bad)" : "#f59e0b"};">Alertes budget (${budgetAlerts.length})</h2>
+        ${budgetAlerts
+          .map(
+            (a) => `
+          <div data-cat-filter="${esc(a.name)}" style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;cursor:pointer;">
+            <span style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(a.name)}</span>
+            <small class="tnum ${a.over ? "bad" : "warn"}" style="flex-shrink:0;font-weight:600;">${
+              a.over
+                ? `Dépassé +${esc(fmtAmount(a.diff, isPriv))}`
+                : `Reste ${esc(fmtAmount(a.budget - a.total, isPriv))} (${a.pct.toFixed(0)} %)`
+            }</small>
+          </div>
+        `
+          )
+          .join("")}
+      </div>`
+    : "";
+
+  const upcomingSubs = state.dataset.subscriptions.filter((sub) => sub.active).slice(0, 4);
+  const series = monthlySeries(scopedTxs, state.prefs);
   const latestMonth = state.dataset.allMonths[state.dataset.allMonths.length - 1];
   const selIdx = state.dataset.allMonths.indexOf(state.selectedMonth);
   const prevMonth = state.selectedMonth !== "ALL" && selIdx > 0 ? state.dataset.allMonths[selIdx - 1] : null;
-  const prevSummary = prevMonth ? computeSummary(state.dataset.txs, prevMonth, state.prefs) : null;
+  const prevSummary = prevMonth ? computeSummary(scopedTxs, prevMonth, state.prefs) : null;
   const prevCatMap = prevSummary ? new Map(prevSummary.categories.map((c) => [c.name, c.total])) : null;
   const expDeltaPct =
     prevSummary && prevSummary.totalExp > 0
@@ -669,12 +806,14 @@ function renderOverview() {
       : null;
 
   const forecast = state.selectedMonth === latestMonth
-    ? computeForecast(state.dataset.txs, state.dataset.subscriptions, latestMonth, state.prefs)
+    ? computeForecast(scopedTxs, state.dataset.subscriptions, latestMonth, state.prefs)
     : null;
-  const unusual = detectUnusualExpenses(state.dataset.txs, state.selectedMonth, 2, state.prefs);
+  const unusual = detectUnusualExpenses(scopedTxs, state.selectedMonth, 2, state.prefs);
 
   return `
     ${renderPeriodBar()}
+    ${renderAccountBar()}
+    ${budgetAlertBanner}
 
     <section class="lr-section">
       <div class="lr-card-hero ${rtlCls ? rtlCls + "-ring" : ""}">
@@ -770,22 +909,27 @@ function renderOverview() {
           .map((cat) => {
             const b = Number(budgets[cat.name] || 0);
             const ratio = b > 0 ? Math.min(100, (cat.total / b) * 100) : cat.pct;
-            const fillCls = b > 0 ? (cat.total > b ? "bad" : "ok") : "";
+            const fillCls = b > 0 ? (cat.total > b ? "bad" : cat.total >= b * 0.8 ? "warn" : "ok") : "";
             const prevTot = prevCatMap ? prevCatMap.get(cat.name) : null;
             const catDelta = prevTot && prevTot > 0 ? ((cat.total / prevTot) - 1) * 100 : null;
+            const budgetInfo = b > 0
+              ? cat.total > b
+                ? `<small class="tnum bad" style="font-weight:600;">Dépassé +${esc(fmtAmount(cat.total - b, isPriv))} / ${esc(fmtAmount(b, isPriv))}</small>`
+                : `<small class="tnum ${cat.total >= b * 0.8 ? "warn" : "ok"}">Reste ${esc(fmtAmount(b - cat.total, isPriv))} / ${esc(fmtAmount(b, isPriv))}</small>`
+              : "";
             return `
-              <div class="lr-card" style="padding:12px 14px;" data-cat-filter="${esc(cat.name)}">
+              <div class="lr-card" style="padding:12px 14px;cursor:pointer;" data-cat-filter="${esc(cat.name)}">
                 <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
                   <span style="font-weight:600;">${esc(cat.name)}</span>
                   <span class="tnum" style="font-weight:700;">${esc(fmtAmount(cat.total, isPriv))}</span>
                 </div>
-                <div style="display:flex;justify-content:space-between;margin-top:2px;">
+                <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-top:2px;flex-wrap:wrap;">
                   <small>${cat.pct.toFixed(0)} % des dépenses${
                     catDelta !== null
                       ? ` · <span class="${catDelta > 0 ? "bad" : "ok"}">${catDelta >= 0 ? "+" : ""}${catDelta.toFixed(0)} %</span>`
                       : ""
                   }</small>
-                  ${b > 0 ? `<small class="tnum">Budget ${esc(fmtAmount(b, isPriv))}</small>` : ""}
+                  ${budgetInfo}
                 </div>
                 <div class="lr-bar-track">
                   <div class="lr-bar-fill ${fillCls}" style="width:${ratio.toFixed(1)}%;"></div>
@@ -834,46 +978,34 @@ function renderOverview() {
 
 function renderTransactions() {
   const isPriv = !!state.prefs.private;
-  let pool = state.selectedMonth === "ALL"
-    ? state.dataset.txs
-    : state.dataset.txs.filter((t) => t.month === state.selectedMonth);
-
-  const allCats = Array.from(new Set(state.dataset.txs.map((t) => t.category))).sort((a, b) =>
-    a.localeCompare(b, "fr")
-  );
-
-  if (state.flowFilter === "exp") pool = pool.filter((t) => t.flow === "exp");
-  else if (state.flowFilter === "inc") pool = pool.filter((t) => t.flow === "inc");
-  else if (state.flowFilter === "other") pool = pool.filter((t) => t.category === "Autre");
-
-  if (state.categoryFilter !== "ALL") {
-    pool = pool.filter((t) => t.category === state.categoryFilter);
-  }
-
-  const q = state.searchQuery.trim().toLowerCase();
-  if (q) {
-    const qTag = q.startsWith("#") ? q.slice(1) : q;
-    pool = pool.filter(
-      (t) =>
-        t.label.toLowerCase().includes(q) ||
-        t.category.toLowerCase().includes(q) ||
-        t.date.includes(q) ||
-        t.amount.toFixed(2).includes(q) ||
-        (t.tags && t.tags.some((tg) => tg.toLowerCase().includes(qTag)))
-    );
-  }
+  const scopedTxs = getScopedTxs();
+  const pool = getFilteredTransactions(true);
+  const visiblePool = pool.slice(0, 200);
+  const allVisibleSelected =
+    visiblePool.length > 0 && visiblePool.every((t) => state.batchSelected.has(t.id));
 
   return `
     ${renderPeriodBar()}
+    ${renderAccountBar()}
     <section class="lr-section">
       <div style="display:grid;grid-template-columns:1fr;gap:8px;">
-        <input type="search" id="tx-search" placeholder="Rechercher (libellé, catégorie, montant…)" value="${esc(
+        <input type="search" id="tx-search" placeholder="Rechercher (libellé, catégorie, montant, #tag…)" value="${esc(
           state.searchQuery
         )}" />
-        <button type="button" class="lr-select-btn" id="tx-cat-btn" aria-label="Filtrer par catégorie">
-          <span>${state.categoryFilter === "ALL" ? "Toutes les catégories" : esc(state.categoryFilter)}</span>
-          ${ICONS.chevron}
-        </button>
+        <div style="display:grid;grid-template-columns:1fr auto;gap:8px;">
+          <button type="button" class="lr-select-btn" id="tx-cat-btn" aria-label="Filtrer par catégorie">
+            <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${
+              state.categoryFilter === "ALL" ? "Toutes les catégories" : esc(state.categoryFilter)
+            }</span>
+            ${ICONS.chevron}
+          </button>
+          <select id="tx-sort" aria-label="Trier les opérations" style="width:auto;">
+            <option value="date_desc" ${state.txSort === "date_desc" ? "selected" : ""}>Date ↓</option>
+            <option value="date_asc" ${state.txSort === "date_asc" ? "selected" : ""}>Date ↑</option>
+            <option value="amount_desc" ${state.txSort === "amount_desc" ? "selected" : ""}>Montant ↓</option>
+            <option value="amount_asc" ${state.txSort === "amount_asc" ? "selected" : ""}>Montant ↑</option>
+          </select>
+        </div>
       </div>
       <div class="lr-period-bar">
         ${[
@@ -888,22 +1020,55 @@ function renderTransactions() {
           )
           .join("")}
       </div>
-      <small class="tnum">${pool.length} opération${pool.length > 1 ? "s" : ""}</small>
+
+      ${
+        state.categoryFilter !== "ALL"
+          ? renderCategoryEvolutionSVG(state.categoryFilter, scopedTxs, isPriv)
+          : ""
+      }
+
+      ${
+        state.batchMode
+          ? `<div class="lr-batch-bar">
+              <strong class="tnum" style="font-size:0.88rem;">${state.batchSelected.size} sélectionnée${
+                state.batchSelected.size > 1 ? "s" : ""
+              }</strong>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-secondary" id="batch-select-all" style="padding:5px 10px;font-size:0.8rem;">${
+                  allVisibleSelected ? "Aucun" : "Tout"
+                }</button>
+                <button type="button" class="btn btn-primary" id="batch-cat-btn" style="padding:5px 10px;font-size:0.8rem;">Catégorie</button>
+                <button type="button" class="btn btn-secondary" id="batch-tag-btn" style="padding:5px 10px;font-size:0.8rem;">Tag</button>
+                <button type="button" class="btn btn-ghost btn-icon" id="batch-cancel-btn" title="Quitter la sélection" style="width:30px;height:30px;">${ICONS.x}</button>
+              </div>
+            </div>`
+          : `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <small class="tnum">${pool.length} opération${pool.length > 1 ? "s" : ""}</small>
+              ${pool.length ? `<small style="font-size:0.76rem;">Appui long : sélection multiple</small>` : ""}
+            </div>`
+      }
+
       <div class="lr-list">
         ${
           pool.length === 0
             ? `<div class="banner"><small>Aucune opération trouvée.</small></div>`
-            : pool
-                .slice(0, 200)
-                .map(
-                  (t) => `
-                <div class="item" data-tx-id="${esc(t.id)}">
+            : visiblePool
+                .map((t) => {
+                  const isSel = state.batchMode && state.batchSelected.has(t.id);
+                  return `
+                <div class="item ${isSel ? "selected" : ""}" data-tx-id="${esc(t.id)}" data-tx-list-item="1">
                   <div class="item-left">
-                    <span class="item-icon ${t.flow === "inc" ? "in" : ""}">${t.flow === "inc" ? ICONS.in : ICONS.out}</span>
+                    ${
+                      state.batchMode
+                        ? `<input type="checkbox" ${isSel ? "checked" : ""} style="width:18px;height:18px;pointer-events:none;flex-shrink:0;" />`
+                        : `<span class="item-icon ${t.flow === "inc" ? "in" : ""}">${t.flow === "inc" ? ICONS.in : ICONS.out}</span>`
+                    }
                     <div style="min-width:0;">
                       <div class="item-title">${esc(t.label)}</div>
                       <small>${esc(t.date.split("-").reverse().join("/"))} · ${esc(t.category)}${
                     t.recurring ? " · Récurrent" : ""
+                  }${t.isManual ? " · Manuel" : ""}${
+                    (state.dataset.allAccounts || []).length > 1 ? ` · ${esc(t.account)}` : ""
                   }</small>
                     </div>
                   </div>
@@ -913,8 +1078,8 @@ function renderTransactions() {
                   )}</div>
                   </div>
                 </div>
-              `
-                )
+              `;
+                })
                 .join("")
         }
       </div>
@@ -937,9 +1102,87 @@ function renderSubscriptions() {
   const subTabsHtml = `
     <div class="lr-period-bar">
       <button class="lr-chip ${state.subsSubTab === "list" ? "active" : ""}" data-subs-tab="list">Échéancier</button>
+      <button class="lr-chip ${state.subsSubTab === "cal" ? "active" : ""}" data-subs-tab="cal">Calendrier</button>
       <button class="lr-chip ${state.subsSubTab === "sim" ? "active" : ""}" data-subs-tab="sim">Simulateur d'économies</button>
     </div>
   `;
+
+  const annualRenewals = getUpcomingAnnualRenewals(subs, state.dataset.txs, null, 30);
+  const annualBanner = annualRenewals.length
+    ? `<div class="banner warn-ring" style="flex-direction:column;align-items:stretch;gap:6px;">
+        <h2 style="color:#f59e0b;">Renouvellements annuels (≤ 30 j)</h2>
+        ${annualRenewals
+          .map(
+            (r) => `
+          <div data-sub-norm="${esc(r.norm)}" style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;cursor:pointer;">
+            <span style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(r.label)}</span>
+            <small class="tnum warn" style="flex-shrink:0;font-weight:600;">${
+              r.daysUntil <= 0 ? "Échéance proche" : `Dans ${r.daysUntil} j`
+            } (${esc(r.nextDate.split("-").reverse().join("/"))}) · ${esc(fmtAmount(r.amount, isPriv))}</small>
+          </div>
+        `
+          )
+          .join("")}
+      </div>`
+    : "";
+
+  if (state.subsSubTab === "cal") {
+    const cal = computeUpcomingCalendar(state.dataset.txs, subs);
+    return `
+      ${subTabsHtml}
+      ${annualBanner}
+      <section class="lr-section">
+        <div class="lr-card-hero">
+          <h2>Reste à prélever · ${esc(fmtMonthLabel(cal.month))}</h2>
+          <div class="lr-hero-val">${esc(fmtAmount(cal.totalRemaining, isPriv))}</div>
+          <small class="tnum">${cal.countRemaining} échéance${cal.countRemaining > 1 ? "s" : ""} avant fin de mois · Déjà prélevé ${esc(
+      fmtAmount(cal.totalPaid, isPriv)
+    )}</small>
+        </div>
+      </section>
+
+      ${
+        cal.weeks.length === 0
+          ? `<div class="banner"><small>Aucun prélèvement restant prévu avant la fin du mois (${esc(
+              fmtMonthLabel(cal.month)
+            )}).</small></div>`
+          : cal.weeks
+              .map(
+                (w) => `
+            <section class="lr-section">
+              <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
+                <h2>${esc(w.label)}</h2>
+                <small class="tnum" style="font-weight:600;color:var(--text);">${esc(fmtAmount(w.total, isPriv))}</small>
+              </div>
+              <div class="lr-list">
+                ${w.items
+                  .map(
+                    (it) => `
+                  <div class="item" data-sub-norm="${esc(it.norm)}">
+                    <div class="item-left">
+                      <span class="item-icon">${ICONS.calendar}</span>
+                      <div style="min-width:0;">
+                        <div class="item-title">${esc(it.label)}</div>
+                        <small class="tnum">${esc(it.date.split("-").reverse().join("/"))} · ${esc(it.category)} · ${esc(
+                      it.cadence || "Mensuelle"
+                    )}${it.overdue ? " · Attendu" : ""}</small>
+                      </div>
+                    </div>
+                    <div class="item-right">
+                      <div class="item-amount">${esc(fmtAmount(-it.amount, isPriv))}</div>
+                    </div>
+                  </div>
+                `
+                  )
+                  .join("")}
+              </div>
+            </section>
+          `
+              )
+              .join("")
+      }
+    `;
+  }
 
   if (state.subsSubTab === "sim") {
     const housingCat = getEffectiveDefaultName("Logement/Énergie", state.prefs);
@@ -1035,6 +1278,7 @@ function renderSubscriptions() {
 
   return `
     ${subTabsHtml}
+    ${annualBanner}
     ${increasesBanner}
     <section class="lr-section">
       <div class="lr-grid">
@@ -1157,17 +1401,29 @@ function renderSettings() {
         state.sources.length
           ? `<div class="lr-list">
               ${state.sources
-                .map(
-                  (s) => `
-                <div class="opt">
-                  <div style="min-width:0;">
+                .map((s) => {
+                  const acc = s.account || (s.isManual ? "Espèces" : "Compte principal");
+                  const accOpts = Array.from(new Set([...getAllKnownAccounts(), acc]));
+                  return `
+                <div class="opt" style="flex-wrap:wrap;gap:8px;">
+                  <div style="min-width:0;flex:1;">
                     <div class="item-title">${esc(s.name)}</div>
-                    <small class="tnum">${s.rows.length} opérations</small>
+                    <small class="tnum">${s.rows.length} opération${s.rows.length > 1 ? "s" : ""}</small>
                   </div>
-                  <button class="btn btn-ghost btn-icon" data-del-source="${esc(s.id)}" title="Supprimer">${ICONS.trash}</button>
+                  <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                    ${
+                      s.isManual
+                        ? `<span class="lr-badge">Manuel</span>`
+                        : `<select data-source-account="${esc(s.id)}" aria-label="Compte pour ${esc(s.name)}" style="width:auto;padding:6px 28px 6px 10px;font-size:0.82rem;">
+                            ${accOpts.map((a) => `<option value="${esc(a)}" ${a === acc ? "selected" : ""}>${esc(a)}</option>`).join("")}
+                            <option value="__NEW__">+ Nouveau compte…</option>
+                          </select>`
+                    }
+                    <button class="btn btn-ghost btn-icon" data-del-source="${esc(s.id)}" title="Supprimer">${ICONS.trash}</button>
+                  </div>
                 </div>
-              `
-                )
+              `;
+                })
                 .join("")}
             </div>`
           : ""
@@ -1310,7 +1566,7 @@ function renderSettings() {
           : `<small style="text-align:center;display:block;">Pour installer : Chrome Android → menu ⋮ → « Ajouter à l'écran d'accueil » → « Installer » (iOS : Partager → Sur l'écran d'accueil)</small>`
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v32</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v33</small>
     </section>
   `;
 }
@@ -1616,12 +1872,21 @@ function openTxModal(tx) {
         : ""
     }
 
-    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
-      <button class="btn btn-secondary" id="modal-close">Fermer</button>
+    <div style="display:flex;gap:8px;justify-content:${tx.isManual ? "space-between" : "flex-end"};margin-top:4px;">
+      ${tx.isManual ? `<button class="btn btn-danger" id="modal-del-manual" type="button">Supprimer</button>` : ""}
+      <button class="btn btn-secondary" id="modal-close" type="button">Fermer</button>
     </div>
   `;
 
   openModal();
+
+  const delManualBtn = document.getElementById("modal-del-manual");
+  if (delManualBtn) {
+    delManualBtn.onclick = async () => {
+      await deleteManualTx(tx);
+      closeModal();
+    };
+  }
 
   const catBtn = document.getElementById("modal-cat-btn");
   const catLabel = document.getElementById("modal-cat-label");
@@ -1762,11 +2027,358 @@ function openTxModal(tx) {
   document.getElementById("modal-close").onclick = closeModal;
 }
 
+async function deleteManualTx(tx) {
+  const manualSrc = state.sources.find((s) => s.id === "manual-entries");
+  if (!manualSrc) return;
+  manualSrc.rows = manualSrc.rows.filter((r) => r.ref !== tx.ref);
+  if (manualSrc.rows.length === 0) {
+    await deleteSource("manual-entries");
+  } else {
+    await saveSource(manualSrc);
+  }
+  if (state.prefs.corrections && tx.id in state.prefs.corrections) {
+    delete state.prefs.corrections[tx.id];
+    savePrefs(state.prefs);
+  }
+  state.sources = await getAllSources();
+  rebuild();
+  toast("Opération manuelle supprimée");
+}
+
+function openManualTxModal() {
+  let flow = "exp";
+  const today = new Date().toISOString().slice(0, 10);
+  const accounts = getAllKnownAccounts();
+  const defaultAcc = state.selectedAccount !== "ALL" ? state.selectedAccount : "Espèces";
+
+  const modal = document.getElementById("modal-content");
+  const renderCatOptions = (fl) =>
+    getCategories(fl, state.prefs, true)
+      .map((c) => `<option value="${esc(c)}">${esc(c)}</option>`)
+      .join("");
+
+  modal.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div>
+        <h2>Nouvelle opération</h2>
+        <small>Saisie manuelle (espèces, remboursement, ajustement…)</small>
+      </div>
+      <button class="btn btn-ghost" id="manual-close" type="button" style="padding:4px 8px;">Fermer</button>
+    </div>
+
+    <div class="lr-period-bar">
+      <button type="button" class="lr-chip active" data-manual-flow="exp">Dépense</button>
+      <button type="button" class="lr-chip" data-manual-flow="inc">Revenu</button>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <div>
+        <small>Montant (€)</small>
+        <input type="number" id="manual-amount" step="0.01" min="0.01" placeholder="0,00" style="margin-top:4px;" />
+      </div>
+      <div>
+        <small>Date</small>
+        <input type="date" id="manual-date" value="${today}" style="margin-top:4px;" />
+      </div>
+    </div>
+
+    <div>
+      <small>Libellé</small>
+      <input type="text" id="manual-label" placeholder="ex. Boulangerie, Marché, Vente…" style="margin-top:4px;" />
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <div>
+        <small>Catégorie</small>
+        <select id="manual-cat" style="margin-top:4px;">
+          ${renderCatOptions(flow)}
+        </select>
+      </div>
+      <div>
+        <small>Compte</small>
+        <select id="manual-account" style="margin-top:4px;">
+          ${accounts.map((a) => `<option value="${esc(a)}" ${a === defaultAcc ? "selected" : ""}>${esc(a)}</option>`).join("")}
+        </select>
+      </div>
+    </div>
+
+    <div>
+      <small>Tags (optionnel)</small>
+      <input type="text" id="manual-tags" placeholder="ex. espèces, vacances" style="margin-top:4px;" />
+    </div>
+
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button class="btn btn-secondary" id="manual-cancel" type="button">Annuler</button>
+      <button class="btn btn-primary" id="manual-save" type="button">Enregistrer</button>
+    </div>
+  `;
+
+  openModal();
+
+  const amountEl = document.getElementById("manual-amount");
+  const dateEl = document.getElementById("manual-date");
+  const labelEl = document.getElementById("manual-label");
+  const catEl = document.getElementById("manual-cat");
+  const accEl = document.getElementById("manual-account");
+  const tagsEl = document.getElementById("manual-tags");
+  amountEl.focus();
+
+  modal.querySelectorAll("[data-manual-flow]").forEach((btn) => {
+    btn.onclick = () => {
+      flow = btn.dataset.manualFlow;
+      modal.querySelectorAll("[data-manual-flow]").forEach((b) => b.classList.toggle("active", b === btn));
+      catEl.innerHTML = renderCatOptions(flow);
+    };
+  });
+
+  const submit = async () => {
+    const rawAmt = Number(String(amountEl.value).replace(",", "."));
+    const label = labelEl.value.trim();
+    const date = dateEl.value || today;
+    if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
+      toast("Saisissez un montant valide");
+      amountEl.focus();
+      return;
+    }
+    if (!label) {
+      toast("Saisissez un libellé");
+      labelEl.focus();
+      return;
+    }
+    const signedAmount = flow === "exp" ? -Math.abs(rawAmt) : Math.abs(rawAmt);
+    const ref = `manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const row = {
+      date,
+      label,
+      amount: signedAmount,
+      bankCat: "",
+      ref,
+      account: accEl.value || "Espèces",
+    };
+
+    const existing = state.sources.find((s) => s.id === "manual-entries") || {
+      id: "manual-entries",
+      name: "Saisie manuelle",
+      account: "Espèces",
+      isManual: true,
+      importedAt: new Date().toISOString(),
+      rows: [],
+    };
+    existing.rows.push(row);
+    await saveSource(existing);
+
+    const tid = `ref:${ref}|${date}|${signedAmount.toFixed(2)}`;
+    if (catEl.value) {
+      state.prefs.corrections = state.prefs.corrections || {};
+      state.prefs.corrections[tid] = catEl.value;
+    }
+    const parsedTags = tagsEl.value
+      .split(",")
+      .map((s) => s.trim().replace(/^#/, ""))
+      .filter(Boolean);
+    if (parsedTags.length) {
+      state.prefs.tags = state.prefs.tags || {};
+      state.prefs.tags[tid] = parsedTags;
+    }
+    savePrefs(state.prefs);
+
+    state.sources = await getAllSources();
+    closeModal();
+    rebuild();
+    toast(flow === "exp" ? "Dépense ajoutée" : "Revenu ajouté");
+  };
+
+  document.getElementById("manual-close").onclick = closeModal;
+  document.getElementById("manual-cancel").onclick = closeModal;
+  document.getElementById("manual-save").onclick = submit;
+  labelEl.onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submit();
+    }
+  };
+}
+
+function openBatchCatModal() {
+  const selectedTxs = state.dataset.txs.filter((t) => state.batchSelected.has(t.id));
+  if (!selectedTxs.length) return;
+  const allInc = selectedTxs.every((t) => t.flow === "inc");
+  const flow = allInc ? "inc" : "exp";
+  const cats = getCategories(flow, state.prefs, true);
+
+  const modal = document.getElementById("modal-content");
+  modal.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div>
+        <h2>Catégorie par lot</h2>
+        <small class="tnum">${selectedTxs.length} opération${selectedTxs.length > 1 ? "s" : ""} sélectionnée${selectedTxs.length > 1 ? "s" : ""}</small>
+      </div>
+      <button class="btn btn-ghost" id="batch-cat-close" type="button" style="padding:4px 8px;">Fermer</button>
+    </div>
+    <div class="opt" style="padding:10px 12px;">
+      <span style="font-size:0.86rem;">Appliquer aussi aux autres opérations des mêmes marchands</span>
+      <input type="checkbox" id="batch-cat-apply-norm" style="width:18px;height:18px;flex-shrink:0;" />
+    </div>
+    <div class="lr-cat-list" style="max-height:50vh;">
+      ${cats
+        .map(
+          (c) => `
+        <button type="button" class="lr-cat-opt" data-batch-pick-cat="${esc(c)}">
+          <span>${esc(c)}</span>
+        </button>
+      `
+        )
+        .join("")}
+    </div>
+  `;
+  openModal();
+
+  document.getElementById("batch-cat-close").onclick = closeModal;
+  modal.querySelectorAll("[data-batch-pick-cat]").forEach((el) => {
+    el.onclick = () => {
+      const picked = el.dataset.batchPickCat;
+      const applyNorm = !!document.getElementById("batch-cat-apply-norm")?.checked;
+      state.prefs.corrections = state.prefs.corrections || {};
+      for (const t of selectedTxs) {
+        if (applyNorm) {
+          delete state.prefs.corrections[t.id];
+          state.prefs.corrections[t.norm] = picked;
+        } else {
+          state.prefs.corrections[t.id] = picked;
+        }
+      }
+      savePrefs(state.prefs);
+      state.batchMode = false;
+      state.batchSelected.clear();
+      closeModal();
+      rebuild();
+      toast(`${selectedTxs.length} opération${selectedTxs.length > 1 ? "s" : ""} → ${picked}`);
+    };
+  });
+}
+
+function openBatchTagModal() {
+  const selectedTxs = state.dataset.txs.filter((t) => state.batchSelected.has(t.id));
+  if (!selectedTxs.length) return;
+
+  const modal = document.getElementById("modal-content");
+  modal.innerHTML = `
+    <div>
+      <h2>Ajouter un tag par lot</h2>
+      <small class="tnum">${selectedTxs.length} opération${selectedTxs.length > 1 ? "s" : ""} sélectionnée${selectedTxs.length > 1 ? "s" : ""}</small>
+    </div>
+    <div>
+      <small>Tag(s) à ajouter (séparés par virgule)</small>
+      <input type="text" id="batch-tag-input" placeholder="ex. vacances, pro" style="margin-top:4px;" />
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button class="btn btn-secondary" id="batch-tag-cancel" type="button">Annuler</button>
+      <button class="btn btn-primary" id="batch-tag-save" type="button">Appliquer</button>
+    </div>
+  `;
+  openModal();
+
+  const input = document.getElementById("batch-tag-input");
+  input.focus();
+
+  const submit = () => {
+    const newTags = input.value
+      .split(",")
+      .map((s) => s.trim().replace(/^#/, ""))
+      .filter(Boolean);
+    if (!newTags.length) {
+      toast("Saisissez au moins un tag");
+      input.focus();
+      return;
+    }
+    state.prefs.tags = state.prefs.tags || {};
+    for (const t of selectedTxs) {
+      const existing = state.prefs.tags[t.id] || t.tags || [];
+      state.prefs.tags[t.id] = Array.from(new Set([...existing, ...newTags]));
+    }
+    savePrefs(state.prefs);
+    state.batchMode = false;
+    state.batchSelected.clear();
+    closeModal();
+    rebuild();
+    toast(`Tag ajouté à ${selectedTxs.length} opération${selectedTxs.length > 1 ? "s" : ""}`);
+  };
+
+  document.getElementById("batch-tag-cancel").onclick = closeModal;
+  document.getElementById("batch-tag-save").onclick = submit;
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submit();
+    }
+  };
+}
+
+function openNewAccountModal(sourceId) {
+  const modal = document.getElementById("modal-content");
+  modal.innerHTML = `
+    <div>
+      <h2>Nouveau compte</h2>
+      <small>Nommez le compte à associer à ce relevé bancaire.</small>
+    </div>
+    <div>
+      <input type="text" id="new-account-input" placeholder="ex. Compte joint, Boursorama, Revolut…" />
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button class="btn btn-secondary" id="new-account-cancel" type="button">Annuler</button>
+      <button class="btn btn-primary" id="new-account-save" type="button">Enregistrer</button>
+    </div>
+  `;
+  openModal();
+
+  const input = document.getElementById("new-account-input");
+  input.focus();
+
+  const submit = async () => {
+    const name = input.value.trim().replace(/\s+/g, " ");
+    if (!name) {
+      toast("Saisissez un nom de compte");
+      input.focus();
+      return;
+    }
+    state.prefs.accounts = Array.from(new Set([...(state.prefs.accounts || []), name]));
+    savePrefs(state.prefs);
+    const src = state.sources.find((s) => s.id === sourceId);
+    if (src) {
+      src.account = name;
+      await saveSource(src);
+      state.sources = await getAllSources();
+    }
+    closeModal();
+    rebuild();
+    toast(`Compte « ${name} » associé`);
+  };
+
+  document.getElementById("new-account-cancel").onclick = () => {
+    closeModal();
+    render();
+  };
+  document.getElementById("new-account-save").onclick = submit;
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submit();
+    }
+  };
+}
+
 function bindViewEvents() {
   document.querySelectorAll("[data-month]").forEach((el) => {
     el.onclick = () => {
       state.selectedMonth = el.dataset.month;
       state._userPickedAll = state.selectedMonth === "ALL";
+      render();
+    };
+  });
+
+  document.querySelectorAll("[data-account]").forEach((el) => {
+    el.onclick = () => {
+      state.selectedAccount = el.dataset.account;
       render();
     };
   });
@@ -1793,6 +2405,14 @@ function bindViewEvents() {
     catBtn.onclick = openCatFilterModal;
   }
 
+  const txSortSel = document.getElementById("tx-sort");
+  if (txSortSel) {
+    txSortSel.onchange = (e) => {
+      state.txSort = e.target.value;
+      render();
+    };
+  }
+
   document.querySelectorAll("[data-flow]").forEach((el) => {
     el.onclick = () => {
       state.flowFilter = el.dataset.flow;
@@ -1814,11 +2434,114 @@ function bindViewEvents() {
     };
   }
 
-  document.querySelectorAll("[data-tx-id]").forEach((el) => {
-    el.onclick = () => {
-      const tx = state.dataset.txs.find((t) => t.id === el.dataset.txId);
-      if (tx) openTxModal(tx);
+  const batchSelectAllBtn = document.getElementById("batch-select-all");
+  if (batchSelectAllBtn) {
+    batchSelectAllBtn.onclick = () => {
+      const visible = getFilteredTransactions(true).slice(0, 200);
+      const allSel = visible.length > 0 && visible.every((t) => state.batchSelected.has(t.id));
+      if (allSel) state.batchSelected.clear();
+      else visible.forEach((t) => state.batchSelected.add(t.id));
+      render();
     };
+  }
+  const batchCatBtn = document.getElementById("batch-cat-btn");
+  if (batchCatBtn) {
+    batchCatBtn.onclick = () => {
+      if (!state.batchSelected.size) {
+        toast("Sélectionnez au moins une opération");
+        return;
+      }
+      openBatchCatModal();
+    };
+  }
+  const batchTagBtn = document.getElementById("batch-tag-btn");
+  if (batchTagBtn) {
+    batchTagBtn.onclick = () => {
+      if (!state.batchSelected.size) {
+        toast("Sélectionnez au moins une opération");
+        return;
+      }
+      openBatchTagModal();
+    };
+  }
+  const batchCancelBtn = document.getElementById("batch-cancel-btn");
+  if (batchCancelBtn) {
+    batchCancelBtn.onclick = () => {
+      state.batchMode = false;
+      state.batchSelected.clear();
+      render();
+    };
+  }
+
+  document.querySelectorAll("[data-tx-id]").forEach((el) => {
+    const id = el.dataset.txId;
+    const isListItem = el.dataset.txListItem === "1";
+
+    if (isListItem) {
+      let pressTimer = null;
+      let startX = 0;
+      let startY = 0;
+      let longPressed = false;
+
+      const cancelPress = () => {
+        if (pressTimer) {
+          clearTimeout(pressTimer);
+          pressTimer = null;
+        }
+      };
+
+      el.onpointerdown = (e) => {
+        if (e.button && e.button !== 0) return;
+        longPressed = false;
+        startX = e.clientX;
+        startY = e.clientY;
+        cancelPress();
+        pressTimer = setTimeout(() => {
+          pressTimer = null;
+          longPressed = true;
+          state.batchMode = true;
+          state.batchSelected.add(id);
+          if (navigator.vibrate) navigator.vibrate(25);
+          render();
+        }, 450);
+      };
+
+      el.onpointermove = (e) => {
+        if (pressTimer && (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10)) {
+          cancelPress();
+        }
+      };
+      el.onpointerup = cancelPress;
+      el.onpointercancel = cancelPress;
+      el.oncontextmenu = (e) => {
+        e.preventDefault();
+        cancelPress();
+        state.batchMode = true;
+        state.batchSelected.add(id);
+        render();
+      };
+
+      el.onclick = () => {
+        if (longPressed) {
+          longPressed = false;
+          return;
+        }
+        if (state.batchMode) {
+          if (state.batchSelected.has(id)) state.batchSelected.delete(id);
+          else state.batchSelected.add(id);
+          if (!state.batchSelected.size) state.batchMode = false;
+          render();
+          return;
+        }
+        const tx = state.dataset.txs.find((t) => t.id === id);
+        if (tx) openTxModal(tx);
+      };
+    } else {
+      el.onclick = () => {
+        const tx = state.dataset.txs.find((t) => t.id === id);
+        if (tx) openTxModal(tx);
+      };
+    }
   });
 
   document.querySelectorAll("[data-subs-tab]").forEach((el) => {
@@ -1929,6 +2652,24 @@ function bindViewEvents() {
   };
   setupDrop("empty-dropzone", "empty-file-input");
   setupDrop("settings-dropzone", "settings-file-input");
+
+  document.querySelectorAll("[data-source-account]").forEach((el) => {
+    el.onchange = async () => {
+      const srcId = el.dataset.sourceAccount;
+      if (el.value === "__NEW__") {
+        openNewAccountModal(srcId);
+        return;
+      }
+      const src = state.sources.find((s) => s.id === srcId);
+      if (src) {
+        src.account = el.value;
+        await saveSource(src);
+        state.sources = await getAllSources();
+        rebuild();
+        toast(`Compte : ${el.value}`);
+      }
+    };
+  });
 
   document.querySelectorAll("[data-del-source]").forEach((el) => {
     el.onclick = async () => {
@@ -2121,7 +2862,7 @@ function bindViewEvents() {
         }
         await Promise.all([
           fetch("./index.html", { cache: "reload" }).catch(() => {}),
-          fetch("./manifest.json?v=32", { cache: "reload" }).catch(() => {}),
+          fetch("./manifest.json?v=33", { cache: "reload" }).catch(() => {}),
           fetch("./sw.js", { cache: "reload" }).catch(() => {}),
           fetch("./css/laruche.css", { cache: "reload" }).catch(() => {}),
           fetch("./js/app.js", { cache: "reload" }).catch(() => {}),
@@ -2166,6 +2907,12 @@ async function init() {
     window.history.replaceState(null, "", window.location.pathname);
   }
   applyThemeAttr();
+
+  const btnAddManual = document.getElementById("btn-add-manual");
+  if (btnAddManual) {
+    btnAddManual.innerHTML = ICONS.plus;
+    btnAddManual.onclick = openManualTxModal;
+  }
 
   const btnExportHeader = document.getElementById("btn-export-header");
   if (btnExportHeader) {
