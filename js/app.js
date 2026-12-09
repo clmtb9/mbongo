@@ -274,6 +274,79 @@ function getManagedAccounts() {
   return list.sort((a, b) => a.localeCompare(b, "fr"));
 }
 
+function getActiveAccountNames() {
+  const names = new Set(state.dataset.allAccounts || []);
+  const mode = getDataMode();
+  if (mode === "api" || mode === "mixed") {
+    for (const src of getActiveSources()) {
+      if (src.kind === "api" && !src.isManual && src.account) {
+        names.add(src.account);
+      }
+    }
+  }
+  for (const sub of state.dataset.subscriptions || []) {
+    if (sub.active && sub.account) names.add(sub.account);
+  }
+  return Array.from(names).sort((a, b) => a.localeCompare(b, "fr"));
+}
+
+function getCalendarSelectableAccounts(currentAccount = "") {
+  const names = new Set([
+    ...getActiveAccountNames(),
+    ...getManagedAccounts(),
+  ]);
+  const mode = getDataMode();
+  if ((mode === "api" || mode === "mixed") && Array.isArray(state.apiConnections)) {
+    const cfg = getApiConfig();
+    const customNames = cfg.accountNames || {};
+    const ignoredSet = new Set(cfg.ignoredAccounts || []);
+    const baseNameCounts = new Map();
+    for (const c of state.apiConnections) {
+      for (const a of c.accounts || []) {
+        const baseKey = buildDefaultApiAccountName({
+          bankName: c.aspspName,
+          accountName: a.name,
+        }).toLowerCase();
+        baseNameCounts.set(baseKey, (baseNameCounts.get(baseKey) || 0) + 1);
+      }
+    }
+    for (const c of state.apiConnections) {
+      for (const a of c.accounts || []) {
+        const stId = a.stableId || a.uid || "";
+        if (stId && ignoredSet.has(stId)) continue;
+        const baseKey = buildDefaultApiAccountName({
+          bankName: c.aspspName,
+          accountName: a.name,
+        }).toLowerCase();
+        const label =
+          (stId && customNames[stId]) ||
+          buildDefaultApiAccountName(
+            {
+              bankName: c.aspspName,
+              accountName: a.name,
+              ibanMasked: a.ibanMasked,
+              stableId: stId,
+            },
+            { disambiguate: (baseNameCounts.get(baseKey) || 0) > 1 }
+          );
+        if (label) names.add(label);
+      }
+    }
+  }
+  if (currentAccount) names.add(currentAccount);
+  if (!names.size) names.add("Compte principal");
+  return Array.from(names).sort((a, b) => a.localeCompare(b, "fr"));
+}
+
+function remapSubAccounts(fromName, toName) {
+  if (!fromName || !toName || fromName === toName) return;
+  const subAccounts = state.prefs.subAccounts;
+  if (!subAccounts || typeof subAccounts !== "object") return;
+  for (const [norm, acc] of Object.entries(subAccounts)) {
+    if (acc === fromName) subAccounts[norm] = toName;
+  }
+}
+
 function addManagedAccount(rawName) {
   const name = String(rawName || "").trim().replace(/\s+/g, " ");
   if (!name) return { ok: false, error: "Saisissez un nom de compte." };
@@ -298,6 +371,7 @@ async function renameManagedAccount(oldName, rawNewName) {
   if (!state.prefs.accounts.includes(newName)) state.prefs.accounts.push(newName);
   if (state.prefs.defaultImportAccount === oldName) state.prefs.defaultImportAccount = newName;
   if (state.selectedAccount === oldName) state.selectedAccount = newName;
+  remapSubAccounts(oldName, newName);
 
   for (const s of getActiveSources()) {
     let changed = false;
@@ -333,6 +407,7 @@ async function deleteManagedAccount(accName, targetAcc) {
   state.prefs.accounts = (state.prefs.accounts || []).filter((a) => a !== accName);
   if (state.prefs.defaultImportAccount === accName) state.prefs.defaultImportAccount = fallback;
   if (state.selectedAccount === accName) state.selectedAccount = "ALL";
+  remapSubAccounts(accName, fallback);
 
   for (const s of getActiveSources()) {
     let changed = false;
@@ -695,6 +770,8 @@ const state = {
   apiConnError: null,
   apiSyncing: false,
   apiSyncProgress: "",
+  apiAccountErrors: new Map(),
+  apiAccountSyncMeta: new Map(),
   _apiConfigOpen: false,
   _apiAwaitReturn: false,
   _autoSyncAttemptedAt: 0,
@@ -1141,7 +1218,7 @@ function rebuild() {
   } else if (state.selectedMonth === "ALL" && months.length && !state._userPickedAll) {
     state.selectedMonth = months[months.length - 1];
   }
-  const accounts = state.dataset.allAccounts || [];
+  const accounts = getActiveAccountNames();
   if (state.selectedAccount !== "ALL" && !accounts.includes(state.selectedAccount)) {
     state.selectedAccount = "ALL";
   }
@@ -1243,6 +1320,7 @@ async function runApiSync(targetConnectionId = null, { silentIfEmpty = false } =
   let pendingTotal = 0;
   let expiredWarning = false;
   let lastError = null;
+  const failedAccounts = [];
 
   try {
     const cfg = getApiConfig();
@@ -1316,6 +1394,18 @@ async function runApiSync(targetConnectionId = null, { silentIfEmpty = false } =
           dateFrom,
           full,
         });
+        if (stId) {
+          state.apiAccountErrors.delete(stId);
+          state.apiAccountSyncMeta.set(stId, {
+            rawCount: syncRes.rawCount || 0,
+            droppedCount: syncRes.droppedCount || 0,
+            bookedCount: syncRes.booked?.length || 0,
+            pendingCount: syncRes.pending?.length || 0,
+            effectiveStrategy: syncRes.effectiveStrategy ?? null,
+            effectiveDateFrom: syncRes.effectiveDateFrom ?? null,
+            at: syncRes.syncedAt || new Date().toISOString(),
+          });
+        }
         const customAcc = customNames[stId] || "";
         const baseLower = buildDefaultApiAccountName({
           bankName: conn.aspspName,
@@ -1333,21 +1423,36 @@ async function runApiSync(targetConnectionId = null, { silentIfEmpty = false } =
         newBookedTotal += Math.max(0, nextSource.rows.length - prevCount);
         pendingTotal += nextSource.pendingRows.length;
       } catch (err) {
+        const errMsg = err.message || "Erreur lors de la synchronisation";
+        if (stId) {
+          state.apiAccountErrors.set(stId, {
+            code: err.code || "SYNC_ERROR",
+            message: errMsg,
+            at: new Date().toISOString(),
+          });
+        }
         if (err.code === "EXPIRED_SESSION" || err.status === 410) {
           expiredWarning = true;
           conn.expired = true;
           conn.status = "expired";
         } else {
           lastError = err;
+          failedAccounts.push({
+            bank: conn.aspspName,
+            account: acc.name || "",
+            message: errMsg,
+          });
         }
       }
     }
 
-    state.prefs.apiConfig = {
-      ...getApiConfig(),
-      lastSyncAt: new Date().toISOString(),
-    };
-    savePrefs(state.prefs);
+    if (syncedAccounts > 0) {
+      state.prefs.apiConfig = {
+        ...getApiConfig(),
+        lastSyncAt: new Date().toISOString(),
+      };
+      savePrefs(state.prefs);
+    }
     state.sources = await getAllSources();
     const disambiguated = disambiguateApiSources(state.sources, getApiConfig().accountNames);
     if (disambiguated.length) {
@@ -1364,9 +1469,16 @@ async function runApiSync(targetConnectionId = null, { silentIfEmpty = false } =
       if (newBookedTotal > 0) parts.push(`+${newBookedTotal} nouvelle${newBookedTotal > 1 ? "s" : ""}`);
       if (pendingTotal > 0) parts.push(`${pendingTotal} en attente`);
       if (expiredWarning) parts.push("1 connexion expirée à renouveler");
+      if (failedAccounts.length > 0) {
+        parts.push(
+          `${failedAccounts.length} erreur${failedAccounts.length > 1 ? "s" : ""} (${failedAccounts[0].bank} : ${failedAccounts[0].message})`
+        );
+      }
       toast(parts.join(" · "));
     } else if (expiredWarning) {
       toast("Consentement bancaire expiré : renouvelez la connexion dans Réglages");
+    } else if (failedAccounts.length > 0) {
+      toast(`${failedAccounts[0].bank} : ${failedAccounts[0].message}`);
     } else if (lastError) {
       toast(lastError.message || "Erreur lors de la synchronisation");
     }
@@ -1750,7 +1862,7 @@ function renderPeriodBar() {
 }
 
 function renderAccountBar() {
-  const accounts = state.dataset.allAccounts || [];
+  const accounts = getActiveAccountNames();
   if (accounts.length <= 1) return "";
   return `
     <div class="lr-period-bar" id="account-bar" style="margin-top:-16px;">
@@ -2124,31 +2236,91 @@ function renderOverview() {
     </section>
 
     ${(() => {
-      if (state.selectedAccount !== "ALL" || (state.dataset.allAccounts || []).length <= 1) return "";
-      const accRows = computeAccountBreakdown(state.dataset.txs, state.selectedMonth, state.prefs);
-      if (accRows.length <= 1) return "";
+      if (state.selectedAccount !== "ALL") return "";
+      const accNames = getActiveAccountNames();
+      if (!(accNames.length > 1 || (accNames.length === 1 && apiBalanceByAcc.size > 0))) return "";
+
+      const upcomingCal = computeUpcomingCalendar(
+        state.dataset.txs,
+        state.dataset.subscriptions,
+        null,
+        null
+      );
+      const upcomingByAcc = new Map();
+      for (const it of upcomingCal.upcomingItems) {
+        const acc = it.account || "Compte principal";
+        const cur = upcomingByAcc.get(acc) || { total: 0, count: 0 };
+        cur.total += Number(it.amount) || 0;
+        cur.count += 1;
+        upcomingByAcc.set(acc, cur);
+      }
+
+      const breakdownByAcc = new Map(
+        computeAccountBreakdown(state.dataset.txs, state.selectedMonth, state.prefs).map((r) => [
+          r.name,
+          r,
+        ])
+      );
+
+      const accountCards = accNames
+        .map((accName) => {
+          const hasBankBal = apiBalanceByAcc.has(accName);
+          const bankBal = hasBankBal ? apiBalanceByAcc.get(accName) : null;
+          const fallbackRow = breakdownByAcc.get(accName) || null;
+          const upcoming = upcomingByAcc.get(accName) || { total: 0, count: 0 };
+          return {
+            name: accName,
+            hasBankBal,
+            bankBal,
+            fallbackRow,
+            upcoming,
+          };
+        })
+        .sort((a, b) => {
+          if (a.hasBankBal !== b.hasBankBal) return a.hasBankBal ? -1 : 1;
+          if (a.hasBankBal && b.hasBankBal && b.bankBal !== a.bankBal) {
+            return b.bankBal - a.bankBal;
+          }
+          const aFb = Math.abs(a.fallbackRow?.balance || 0);
+          const bFb = Math.abs(b.fallbackRow?.balance || 0);
+          if (bFb !== aFb) return bFb - aFb;
+          return a.name.localeCompare(b.name, "fr");
+        });
+
       return `
         <section class="lr-section">
           <h2>Par compte</h2>
           <div class="lr-list">
-            ${accRows
-              .map((a) => {
-                const bankBal = apiBalanceByAcc.get(a.name);
+            ${accountCards
+              .map((c) => {
+                const rightTop = c.hasBankBal
+                  ? `<div class="item-amount ${c.bankBal < 0 ? "bad" : ""}">${esc(
+                      fmtAmount(c.bankBal, isPriv)
+                    )}</div>
+                     <small>Solde actuel</small>`
+                  : c.fallbackRow
+                  ? `<div class="item-amount ${c.fallbackRow.balance >= 0 ? "ok" : "bad"}">${esc(
+                      fmtAmount(c.fallbackRow.balance, isPriv, true)
+                    )}</div>
+                     <small>Flux période</small>`
+                  : `<div class="item-amount">—</div>
+                     <small>Solde indisponible</small>`;
                 return `
-              <div class="item" data-account="${esc(a.name)}">
+              <div class="item" data-account="${esc(c.name)}">
                 <div class="item-left">
                   <div style="min-width:0;">
-                    <div class="item-title">${esc(a.name)}</div>
-                    <small class="tnum"><span class="ok">+${esc(fmtAmount(a.inc, isPriv))}</span> · <span class="bad">−${esc(
-                      fmtAmount(a.exp, isPriv)
-                    )}</span> · ${a.count} op.${
-                  bankBal !== undefined ? ` · Banque ${esc(fmtAmount(bankBal, isPriv))}` : ""
-                }</small>
+                    <div class="item-title">${esc(c.name)}</div>
+                    <small class="tnum">${
+                      c.upcoming.count > 0
+                        ? `<span class="warn">À venir : −${esc(
+                            fmtAmount(c.upcoming.total, isPriv)
+                          )}</span> (${c.upcoming.count} éch.)`
+                        : "Aucune dépense à venir"
+                    }</small>
                   </div>
                 </div>
                 <div class="item-right">
-                  <div class="item-amount ${a.balance >= 0 ? "ok" : "bad"}">${esc(fmtAmount(a.balance, isPriv, true))}</div>
-                  <small>Flux période</small>
+                  ${rightTop}
                 </div>
               </div>
             `;
@@ -2176,7 +2348,9 @@ function renderOverview() {
               <span class="item-icon">${ICONS.out}</span>
               <div style="min-width:0;">
                 <div class="item-title">${esc(sub.label)}</div>
-                <small class="tnum">Prévu le ${esc(sub.nextDate.split("-").reverse().join("/"))}</small>
+                <small class="tnum">Prévu le ${esc(sub.nextDate.split("-").reverse().join("/"))} · ${esc(
+              sub.account || "Compte principal"
+            )}</small>
               </div>
             </div>
             <div class="item-right">
@@ -2429,6 +2603,15 @@ function renderSubscriptions() {
 
   if (state.subsSubTab === "cal") {
     const cal = computeUpcomingCalendar(scopedTxs, subs, null, state.calMonth);
+    const subByNorm = new Map(state.dataset.subscriptions.map((x) => [x.norm, x]));
+    const baseAccOptions = getCalendarSelectableAccounts();
+    const upcomingByAccCal = new Map();
+    for (const it of cal.upcomingItems) {
+      const acc = it.account || "Compte principal";
+      upcomingByAccCal.set(acc, (upcomingByAccCal.get(acc) || 0) + (Number(it.amount) || 0));
+    }
+    const calAccBreakdown = Array.from(upcomingByAccCal.entries()).sort((a, b) => b[1] - a[1]);
+
     const [cy, cm] = cal.month.split("-").map(Number);
     const fullMonths = [
       "Janvier", "Février", "Mars", "Avril", "Mai", "Juin",
@@ -2475,6 +2658,13 @@ function renderSubscriptions() {
           <small class="tnum">${cal.countRemaining} échéance${cal.countRemaining > 1 ? "s" : ""} à venir · Déjà prélevé ${esc(
       fmtAmount(cal.totalPaid, isPriv)
     )}</small>
+          ${
+            state.selectedAccount === "ALL" && calAccBreakdown.length > 0
+              ? `<small class="tnum" style="display:block;margin-top:4px;">${calAccBreakdown
+                  .map(([accName, amt]) => `${esc(accName)} : ${esc(fmtAmount(amt, isPriv))}`)
+                  .join(" · ")}</small>`
+              : ""
+          }
         </div>
       </section>
 
@@ -2518,24 +2708,58 @@ function renderSubscriptions() {
                   selectedDay ? "Aucun prélèvement prévu ce jour." : "Aucun prélèvement prévu ce mois-ci."
                 }</small></div>`
               : shownItems
-                  .map(
-                    (it) => `
-                  <div class="item" data-sub-norm="${esc(it.norm)}">
-                    <div class="item-left">
-                      <span class="item-icon ${it.paid ? "in" : ""}">${ICONS.calendar}</span>
-                      <div style="min-width:0;">
-                        <div class="item-title">${esc(it.label)}</div>
-                        <small class="tnum">${esc(it.date.split("-").reverse().join("/"))} · ${esc(it.category)} · ${
+                  .map((it) => {
+                    const itemAcc = it.account || "Compte principal";
+                    const accOpts = Array.from(new Set([...baseAccOptions, itemAcc])).sort((a, b) =>
+                      a.localeCompare(b, "fr")
+                    );
+                    const subRef = subByNorm.get(it.norm);
+                    return `
+                  <div class="item lr-cal-item" data-sub-norm="${esc(it.norm)}">
+                    <div class="lr-cal-item-top">
+                      <div class="item-left">
+                        <span class="item-icon ${it.paid ? "in" : ""}">${ICONS.calendar}</span>
+                        <div style="min-width:0;">
+                          <div class="item-title">${esc(it.label)}</div>
+                          <small class="tnum">${esc(it.date.split("-").reverse().join("/"))} · ${esc(it.category)} · ${
                       it.paid ? "Prélevé" : esc(it.cadence || "Mensuelle")
                     }${!it.paid && it.overdue ? " · Attendu" : ""}</small>
+                        </div>
+                      </div>
+                      <div class="item-right">
+                        <div class="item-amount ${it.paid ? "ok" : ""}">${esc(fmtAmount(-it.amount, isPriv))}</div>
                       </div>
                     </div>
-                    <div class="item-right">
-                      <div class="item-amount ${it.paid ? "ok" : ""}">${esc(fmtAmount(-it.amount, isPriv))}</div>
+                    <div class="lr-cal-item-acc">
+                      ${
+                        it.paid
+                          ? `<small>Prélevé sur</small>
+                             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                               <span class="lr-badge" style="font-size:0.74rem;">${esc(itemAcc)}</span>
+                               ${
+                                 subRef && subRef.account !== itemAcc
+                                   ? `<small class="warn">→ prochain : ${esc(subRef.account)}</small>`
+                                   : ""
+                               }
+                             </div>`
+                          : `<small>Compte prélevé</small>
+                             <select class="lr-cal-acc-select" data-sub-account="${esc(it.norm)}" aria-label="Compte prélevé pour ${esc(
+                              it.label
+                            )}">
+                               ${accOpts
+                                 .map(
+                                   (acc) =>
+                                     `<option value="${esc(acc)}" ${acc === itemAcc ? "selected" : ""}>${esc(
+                                       acc
+                                     )}</option>`
+                                 )
+                                 .join("")}
+                             </select>`
+                      }
                     </div>
                   </div>
-                `
-                  )
+                `;
+                  })
                   .join("")
           }
         </div>
@@ -2635,6 +2859,8 @@ function renderSubscriptions() {
       </div>`
     : "";
 
+  const listAccOptions = getCalendarSelectableAccounts();
+
   return `
     ${subTabsHtml}
     ${annualBanner}
@@ -2661,30 +2887,49 @@ function renderSubscriptions() {
           subs.length === 0
             ? `<div class="banner"><small>Aucun abonnement ou prélèvement détecté pour le moment.</small></div>`
             : subs
-                .map(
-                  (sub) => `
-              <div class="item" data-sub-norm="${esc(sub.norm)}" style="${sub.active ? "" : "opacity:0.55;"}">
-                <div class="item-left">
-                  <span class="item-icon">${ICONS.repeat}</span>
-                  <div style="min-width:0;">
-                    <div class="item-title">${esc(sub.label)}</div>
-                    <small class="tnum">${esc(sub.cadence || "Mensuelle")} · ${esc(sub.category)} · ${
+                .map((sub) => {
+                  const subAcc = sub.account || "Compte principal";
+                  const accOpts = Array.from(new Set([...listAccOptions, subAcc])).sort((a, b) =>
+                    a.localeCompare(b, "fr")
+                  );
+                  return `
+              <div class="item lr-cal-item" data-sub-norm="${esc(sub.norm)}" style="${sub.active ? "" : "opacity:0.55;"}">
+                <div class="lr-cal-item-top">
+                  <div class="item-left">
+                    <span class="item-icon">${ICONS.repeat}</span>
+                    <div style="min-width:0;">
+                      <div class="item-title">${esc(sub.label)}</div>
+                      <small class="tnum">${esc(sub.cadence || "Mensuelle")} · ${esc(sub.category)} · ${
                     sub.active
                       ? `Prochain : ${esc(sub.nextDate.split("-").reverse().join("/"))}`
                       : "Terminé"
                   }</small>
+                    </div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                    <div class="item-right">
+                      <div class="item-amount">${esc(fmtAmount(-sub.amount, isPriv))}</div>
+                      <small>${sub.count}×${sub.manual ? " · Manuel" : ""}</small>
+                    </div>
+                    <button type="button" class="btn btn-ghost btn-icon" data-exclude-sub="${esc(sub.norm)}" title="Ne pas compter comme abonnement" aria-label="Retirer ${esc(sub.label)} des abonnements">${ICONS.x}</button>
                   </div>
                 </div>
-                <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-                  <div class="item-right">
-                    <div class="item-amount">${esc(fmtAmount(-sub.amount, isPriv))}</div>
-                    <small>${sub.count}×${sub.manual ? " · Manuel" : ""}</small>
-                  </div>
-                  <button type="button" class="btn btn-ghost btn-icon" data-exclude-sub="${esc(sub.norm)}" title="Ne pas compter comme abonnement" aria-label="Retirer ${esc(sub.label)} des abonnements">${ICONS.x}</button>
+                <div class="lr-cal-item-acc">
+                  <small>Compte prélevé</small>
+                  <select class="lr-cal-acc-select" data-sub-account="${esc(sub.norm)}" aria-label="Compte prélevé pour ${esc(
+                    sub.label
+                  )}">
+                    ${accOpts
+                      .map(
+                        (acc) =>
+                          `<option value="${esc(acc)}" ${acc === subAcc ? "selected" : ""}>${esc(acc)}</option>`
+                      )
+                      .join("")}
+                  </select>
                 </div>
               </div>
-            `
-                )
+            `;
+                })
                 .join("")
         }
       </div>
@@ -2915,6 +3160,8 @@ function renderApiSettingsSection(apiSources, embedded = false) {
                                       Number.isFinite(Number(balAmt))
                                         ? fmtAmount(Number(balAmt), isPriv)
                                         : "";
+                                    const accErr = stId ? state.apiAccountErrors.get(stId) : null;
+                                    const accMeta = stId ? state.apiAccountSyncMeta.get(stId) : null;
                                     return `
                                       <div class="opt lr-api-acc-row ${isIgnored ? "is-ignored" : ""}" style="padding:8px 10px;background:var(--bg);gap:8px;">
                                         <div style="min-width:0;flex:1;">
@@ -2937,6 +3184,19 @@ function renderApiSettingsSection(apiSources, embedded = false) {
                                           }`
                                         : ""
                                     }</small>
+                                          ${
+                                            accErr
+                                              ? `<div class="bad" style="font-size:0.76rem;margin-top:2px;">Erreur synchro : ${esc(
+                                                  accErr.message
+                                                )}</div>`
+                                              : localSrc && localSrc.rows.length === 0 && accMeta
+                                              ? `<small style="display:block;margin-top:2px;">0 op. reçue de la banque${
+                                                  accMeta.droppedCount > 0
+                                                    ? ` (${accMeta.droppedCount} ignorée(s))`
+                                                    : ""
+                                                }</small>`
+                                              : ""
+                                          }
                                         </div>
                                         <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
                                           ${
@@ -2986,9 +3246,14 @@ function renderApiSettingsSection(apiSources, embedded = false) {
                                   })
                                   .join("")}
                               </div>`
-                            : ""
+                            : `<small class="warn">Aucun compte retourné par Enable Banking : vérifiez qu'il est bien lié dans le Control Panel (Linked accounts), puis cliquez sur « Renouveler ».</small>`
                         }
                         <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+                          <button type="button" class="btn btn-secondary" data-api-sync-conn="${esc(
+                            c.id
+                          )}" ${
+                      state.apiSyncing || c.expired ? "disabled" : ""
+                    } style="padding:6px 10px;font-size:0.8rem;">Synchroniser</button>
                           <button type="button" class="btn btn-secondary" data-api-renew="${esc(
                             c.id
                           )}" data-api-country="${esc(c.country || "FR")}" style="padding:6px 10px;font-size:0.8rem;">Renouveler</button>
@@ -3539,7 +3804,7 @@ function renderSettings() {
           : `<small style="text-align:center;display:block;">Pour installer : Chrome Android → menu ⋮ → « Ajouter à l'écran d'accueil » → « Installer » (iOS : Partager → Sur l'écran d'accueil)</small>`
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v44</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v45</small>
     </section>
   `;
 }
@@ -4564,6 +4829,10 @@ function openRenameApiAccountModal({
     nextAccounts.add(newName);
     state.prefs.accounts = Array.from(nextAccounts);
 
+    if (prevName && prevName !== newName && !otherUsesPrev) {
+      remapSubAccounts(prevName, newName);
+    }
+
     if (prevName && state.selectedAccount === prevName && !otherUsesPrev) {
       state.selectedAccount = newName;
     }
@@ -4941,6 +5210,32 @@ function bindViewEvents() {
     };
   });
 
+  document.querySelectorAll("[data-sub-account]").forEach((el) => {
+    const stopOnly = (e) => e.stopPropagation();
+    el.onclick = stopOnly;
+    el.onmousedown = stopOnly;
+    el.onpointerdown = stopOnly;
+    el.onchange = (e) => {
+      e.stopPropagation();
+      const norm = el.dataset.subAccount;
+      const nextAcc = String(e.target.value || "").trim();
+      if (!norm || !nextAcc) return;
+      const sub = state.dataset.subscriptions.find((s) => s.norm === norm);
+      state.prefs.subAccounts =
+        state.prefs.subAccounts && typeof state.prefs.subAccounts === "object"
+          ? state.prefs.subAccounts
+          : {};
+      if (sub && sub.detectedAccount === nextAcc) {
+        delete state.prefs.subAccounts[norm];
+      } else {
+        state.prefs.subAccounts[norm] = nextAcc;
+      }
+      savePrefs(state.prefs);
+      rebuild();
+      toast(`Prélèvement affecté à « ${nextAcc} »`);
+    };
+  });
+
   document.querySelectorAll("[data-exclude-sub]").forEach((el) => {
     el.onclick = (e) => {
       e.stopPropagation();
@@ -5232,6 +5527,13 @@ function bindViewEvents() {
   if (btnApiRefreshConns) {
     btnApiRefreshConns.onclick = () => refreshApiConnections(false);
   }
+
+  document.querySelectorAll("[data-api-sync-conn]").forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.apiSyncConn;
+      if (id) runApiSync(id);
+    };
+  });
 
   document.querySelectorAll("[data-api-renew]").forEach((btn) => {
     btn.onclick = () => {

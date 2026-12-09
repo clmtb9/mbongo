@@ -23,6 +23,7 @@ import {
 import {
   buildDataset,
   computeSummary,
+  computeUpcomingCalendar,
   deleteMerchantAlias,
   resolveMerchantAlias,
   setMerchantAlias,
@@ -427,6 +428,7 @@ test("E2EE prefs sync encrypts/decrypts via AES-GCM, protects local secrets, and
     aliases: { "amzn mktp": "Amazon" },
     rules: { Alimentation: ["picard"] },
     budgets: { Alimentation: 450 },
+    subAccounts: { netflix: "N26 Espaces" },
     apiConfig: {
       workerUrl: "https://pc-worker.workers.dev",
       token: "shared-api-token-123",
@@ -486,6 +488,7 @@ test("E2EE prefs sync encrypts/decrypts via AES-GCM, protects local secrets, and
 
   assert.deepEqual(merged.aliases, { "amzn mktp": "Amazon" });
   assert.deepEqual(merged.budgets, { Alimentation: 450 });
+  assert.deepEqual(merged.subAccounts, { netflix: "N26 Espaces" });
   assert.deepEqual(merged.apiConfig.accountNames, { "st-n26-1": "N26 Espaces Vacances" });
   assert.deepEqual(merged.apiConfig.ignoredAccounts, ["st-n26-3"]);
   assert.equal(merged.apiConfig.autoSyncOnOpen, false);
@@ -509,4 +512,53 @@ test("E2EE prefs sync encrypts/decrypts via AES-GCM, protects local secrets, and
       ),
     (err) => err.code === "WORKER_UPDATE_REQUIRED"
   );
+});
+
+test("computeUpcomingCalendar tracks source accounts and prefs.subAccounts overrides", () => {
+  const sources = [
+    {
+      id: "src-n26",
+      kind: "api",
+      account: "N26 Principal",
+      rows: [
+        { date: "2026-10-15", label: "Netflix", amount: -13.49 },
+        { date: "2026-11-15", label: "Netflix", amount: -13.49 },
+      ],
+    },
+    {
+      id: "src-ce",
+      kind: "api",
+      account: "Caisse d'Épargne",
+      rows: [
+        { date: "2026-10-05", label: "PRLV FREE MOBILE", amount: -19.99 },
+        { date: "2026-11-05", label: "PRLV FREE MOBILE", amount: -19.99 },
+        { date: "2026-12-05", label: "PRLV FREE MOBILE", amount: -19.99 },
+      ],
+    },
+  ];
+
+  // Without override: Netflix belongs to N26 Principal, Free Mobile (paid) belongs to Caisse d'Épargne
+  const baseDs = buildDataset(sources, {});
+  const calBase = computeUpcomingCalendar(baseDs.txs, baseDs.subscriptions, "2026-12-09", "2026-12");
+  const paidFree = calBase.paidItems.find((i) => i.norm.includes("free"));
+  const upcomingNetflix = calBase.upcomingItems.find((i) => i.norm === "netflix");
+  assert.equal(paidFree.account, "Caisse d'Épargne");
+  assert.equal(upcomingNetflix.account, "N26 Principal");
+
+  // With user override: move Netflix to Caisse d'Épargne
+  const customDs = buildDataset(sources, { subAccounts: { [upcomingNetflix.norm]: "Caisse d'Épargne" } });
+  const netflixSub = customDs.subscriptions.find((s) => s.norm === upcomingNetflix.norm);
+  assert.equal(netflixSub.account, "Caisse d'Épargne");
+  assert.equal(netflixSub.detectedAccount, "N26 Principal");
+  assert.equal(netflixSub.accountOverridden, true);
+
+  const calOverridden = computeUpcomingCalendar(
+    customDs.txs,
+    customDs.subscriptions,
+    "2026-12-09",
+    "2026-12"
+  );
+  const movedNetflix = calOverridden.upcomingItems.find((i) => i.norm === upcomingNetflix.norm);
+  assert.equal(movedNetflix.account, "Caisse d'Épargne");
+  assert.equal(movedNetflix.detectedAccount, "N26 Principal");
 });

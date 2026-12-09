@@ -186,24 +186,46 @@ export function maskIban(iban) {
   return `${clean.slice(0, 4)} •••• ${clean.slice(-4)}`;
 }
 
+export function parseEbAmount(raw) {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) ? raw : NaN;
+  }
+  if (raw === null || raw === undefined) return NaN;
+  const cleaned = String(raw).trim().replace(/\s+/g, "").replace(",", ".");
+  return cleaned ? Number(cleaned) : NaN;
+}
+
 export function normalizeTransaction(tx, defaultCurrency = "EUR") {
   if (!tx || typeof tx !== "object") return null;
   const rawStatus = String(tx.status || "BOOK").toUpperCase();
   if (rawStatus === "CANC" || rawStatus === "CNCL") return null;
 
-  const isPending = rawStatus === "PDNG";
-  const rawAmt = Number(tx.transaction_amount?.amount);
+  const isPending = rawStatus === "PDNG" || rawStatus === "PENDING";
+  const rawAmt = parseEbAmount(
+    tx.transaction_amount?.amount ??
+      tx.instructed_amount?.amount ??
+      tx.amount?.amount ??
+      tx.amount
+  );
   if (!Number.isFinite(rawAmt)) return null;
 
   const indicator = String(tx.credit_debit_indicator || "").toUpperCase();
   let amount = rawAmt;
-  if (indicator === "DBIT") amount = -Math.abs(rawAmt);
-  else if (indicator === "CRDT") amount = Math.abs(rawAmt);
+  if (indicator === "DBIT" || indicator === "DEBIT") amount = -Math.abs(rawAmt);
+  else if (indicator === "CRDT" || indicator === "CREDIT") amount = Math.abs(rawAmt);
 
   const dateRaw = isPending
-    ? tx.transaction_date || tx.value_date || tx.booking_date || new Date().toISOString().slice(0, 10)
-    : tx.booking_date || tx.transaction_date || tx.value_date || "";
-  const date = String(dateRaw).slice(0, 10);
+    ? tx.transaction_date ||
+      tx.value_date ||
+      tx.booking_date ||
+      tx.expected_booking_date ||
+      new Date().toISOString().slice(0, 10)
+    : tx.booking_date ||
+      tx.transaction_date ||
+      tx.value_date ||
+      tx.expected_booking_date ||
+      "";
+  const date = String(dateRaw).trim().slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
 
   const counterparty =
@@ -231,7 +253,13 @@ export function normalizeTransaction(tx, defaultCurrency = "EUR") {
 
   const ref = String(tx.entry_reference || tx.transaction_id || "").trim();
   const bankCat = String(btcDesc || tx.merchant_category_code || "").trim();
-  const currency = String(tx.transaction_amount?.currency || defaultCurrency || "EUR").toUpperCase();
+  const currency = String(
+    tx.transaction_amount?.currency ||
+      tx.instructed_amount?.currency ||
+      tx.amount?.currency ||
+      defaultCurrency ||
+      "EUR"
+  ).toUpperCase();
 
   return {
     status: isPending ? "PDNG" : "BOOK",
@@ -276,13 +304,28 @@ export async function fetchAccountTransactions(
   fetchImpl = fetch
 ) {
   let usePsuHeaders = Boolean(psuIp && psuUserAgent);
-  let activeDateFrom = dateFrom;
-  let activeStrategy = strategy || (full && !dateFrom ? "longest" : "default");
-  let nextKey = continuationKey || null;
-  let pagesFetched = 0;
+  const isFullInitial = Boolean(full && !dateFrom && !strategy && !continuationKey);
 
-  const booked = [];
-  const pending = [];
+  const attempts = [];
+  const pushAttempt = (s, df) => {
+    const key = `${s ?? ""}|${df ?? ""}`;
+    if (!attempts.some((a) => `${a.strategy ?? ""}|${a.dateFrom ?? ""}` === key)) {
+      attempts.push({ strategy: s, dateFrom: df });
+    }
+  };
+
+  if (continuationKey) {
+    pushAttempt(strategy ?? null, dateFrom);
+  } else if (isFullInitial) {
+    pushAttempt("longest", null);
+    pushAttempt("default", daysAgoISO(89));
+    pushAttempt(null, null);
+    pushAttempt("default", daysAgoISO(30));
+  } else {
+    pushAttempt(strategy || "default", dateFrom);
+    pushAttempt("default", daysAgoISO(89));
+    pushAttempt(null, null);
+  }
 
   const buildHeaders = () =>
     usePsuHeaders
@@ -292,66 +335,105 @@ export async function fetchAccountTransactions(
         }
       : {};
 
-  while (pagesFetched < maxPages) {
-    const qs = buildTransactionQuery({
-      dateFrom: activeDateFrom,
-      dateTo,
-      strategy: activeStrategy,
+  let lastAttemptError = null;
+  let emptySuccessResult = null;
+
+  for (const attempt of attempts) {
+    const booked = [];
+    const pending = [];
+    let nextKey = continuationKey || null;
+    let pagesFetched = 0;
+    let rawCount = 0;
+    let droppedCount = 0;
+    let attemptSucceeded = false;
+
+    while (pagesFetched < maxPages) {
+      const qs = buildTransactionQuery({
+        dateFrom: attempt.dateFrom,
+        dateTo,
+        strategy: attempt.strategy,
+        continuationKey: nextKey,
+      });
+
+      let pageData;
+      try {
+        pageData = await ebRequest(
+          env,
+          `/accounts/${encodeURIComponent(accountUid)}/transactions${qs}`,
+          { headers: buildHeaders(), fetchImpl }
+        );
+      } catch (err) {
+        if (isExpiredSessionError(err) || err.status === 429) {
+          throw err;
+        }
+        // Certaines banques rejettent le combo partiel d'en-têtes PSU -> retry sans en-têtes
+        if (
+          usePsuHeaders &&
+          pagesFetched === 0 &&
+          !nextKey &&
+          (err.status === 400 || err.status === 403 || err.status === 422)
+        ) {
+          usePsuHeaders = false;
+          continue;
+        }
+        lastAttemptError = err;
+        break;
+      }
+
+      attemptSucceeded = true;
+      pagesFetched++;
+      const rawTxs = Array.isArray(pageData.transactions) ? pageData.transactions : [];
+      rawCount += rawTxs.length;
+      for (const rawTx of rawTxs) {
+        const norm = normalizeTransaction(rawTx, defaultCurrency);
+        if (!norm) {
+          droppedCount++;
+          continue;
+        }
+        if (norm.status === "PDNG") pending.push(norm);
+        else booked.push(norm);
+      }
+
+      const cont = pageData.continuation_key;
+      if (!cont) {
+        nextKey = null;
+        break;
+      }
+      nextKey = cont;
+    }
+
+    if (!attemptSucceeded) {
+      continue;
+    }
+
+    const result = {
+      booked,
+      pending,
       continuationKey: nextKey,
-    });
+      pagesFetched,
+      rawCount,
+      droppedCount,
+      effectiveDateFrom: attempt.dateFrom,
+      effectiveStrategy: attempt.strategy,
+    };
 
-    let pageData;
-    try {
-      pageData = await ebRequest(
-        env,
-        `/accounts/${encodeURIComponent(accountUid)}/transactions${qs}`,
-        { headers: buildHeaders(), fetchImpl }
-      );
-    } catch (err) {
-      // Certaines banques rejettent le combo partiel d'en-têtes PSU -> retry sans en-têtes
-      if (usePsuHeaders && err.status === 422 && String(err.code).includes("PSU_HEADER")) {
-        usePsuHeaders = false;
-        continue;
-      }
-      // Certaines banques refusent strategy=longest -> fallback 90 jours
-      if (
-        activeStrategy === "longest" &&
-        pagesFetched === 0 &&
-        !nextKey &&
-        (err.status === 400 || err.status === 422 || String(err.code).includes("WRONG_TRANSACTIONS_PERIOD"))
-      ) {
-        activeStrategy = "default";
-        activeDateFrom = daysAgoISO(90);
-        continue;
-      }
-      throw err;
+    if (booked.length > 0 || pending.length > 0 || nextKey) {
+      return result;
     }
 
-    pagesFetched++;
-    const rawTxs = Array.isArray(pageData.transactions) ? pageData.transactions : [];
-    for (const rawTx of rawTxs) {
-      const norm = normalizeTransaction(rawTx, defaultCurrency);
-      if (!norm) continue;
-      if (norm.status === "PDNG") pending.push(norm);
-      else booked.push(norm);
+    if (!emptySuccessResult) {
+      emptySuccessResult = result;
     }
 
-    const cont = pageData.continuation_key;
-    if (!cont) {
-      nextKey = null;
-      break;
+    if (rawCount > 0 || !isFullInitial) {
+      return result;
     }
-    nextKey = cont;
   }
 
-  return {
-    booked,
-    pending,
-    continuationKey: nextKey,
-    pagesFetched,
-    effectiveDateFrom: activeDateFrom,
-    effectiveStrategy: activeStrategy,
-  };
+  if (emptySuccessResult) {
+    return emptySuccessResult;
+  }
+  throw lastAttemptError || new EnableBankingError("Impossible de récupérer les transactions.");
 }
 
 export async function fetchAccountBalance(
@@ -360,38 +442,56 @@ export async function fetchAccountBalance(
   { psuIp = "", psuUserAgent = "", defaultCurrency = "EUR" } = {},
   fetchImpl = fetch
 ) {
-  const headers =
+  let headers =
     psuIp && psuUserAgent
       ? { "Psu-Ip-Address": psuIp, "Psu-User-Agent": psuUserAgent }
       : {};
 
+  let data;
   try {
-    const data = await ebRequest(
+    data = await ebRequest(
       env,
       `/accounts/${encodeURIComponent(accountUid)}/balances`,
       { headers, fetchImpl }
     );
-    const list = Array.isArray(data.balances) ? data.balances : [];
-    if (!list.length) return null;
-
-    const preference = ["CLBD", "ITBD", "XPCD", "ITAV"];
-    let chosen = null;
-    for (const code of preference) {
-      chosen = list.find((b) => String(b.balance_type || "").toUpperCase() === code);
-      if (chosen) break;
+  } catch (err) {
+    if (
+      headers["Psu-Ip-Address"] &&
+      !isExpiredSessionError(err) &&
+      (err.status === 400 || err.status === 403 || err.status === 422)
+    ) {
+      try {
+        data = await ebRequest(
+          env,
+          `/accounts/${encodeURIComponent(accountUid)}/balances`,
+          { headers: {}, fetchImpl }
+        );
+      } catch {
+        return null;
+      }
+    } else {
+      return null;
     }
-    if (!chosen) chosen = list[0];
-
-    const amt = Number(chosen?.balance_amount?.amount);
-    if (!Number.isFinite(amt)) return null;
-
-    return {
-      amount: Math.round(amt * 100) / 100,
-      currency: String(chosen?.balance_amount?.currency || defaultCurrency || "EUR").toUpperCase(),
-      balanceType: String(chosen?.balance_type || ""),
-      referenceDate: chosen?.reference_date || null,
-    };
-  } catch {
-    return null;
   }
+
+  const list = Array.isArray(data?.balances) ? data.balances : [];
+  if (!list.length) return null;
+
+  const preference = ["CLBD", "ITBD", "XPCD", "ITAV", "CLAV"];
+  let chosen = null;
+  for (const code of preference) {
+    chosen = list.find((b) => String(b.balance_type || "").toUpperCase() === code);
+    if (chosen) break;
+  }
+  if (!chosen) chosen = list[0];
+
+  const amt = parseEbAmount(chosen?.balance_amount?.amount);
+  if (!Number.isFinite(amt)) return null;
+
+  return {
+    amount: Math.round(amt * 100) / 100,
+    currency: String(chosen?.balance_amount?.currency || defaultCurrency || "EUR").toUpperCase(),
+    balanceType: String(chosen?.balance_type || ""),
+    referenceDate: chosen?.reference_date || null,
+  };
 }

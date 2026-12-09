@@ -674,6 +674,7 @@ function addDaysISO(isoDate, days) {
   const maxDateMs = new Date(maxDateGlobal + "T00:00:00").getTime();
 
   const subscriptions = [];
+  const subAccounts = prefs?.subAccounts && typeof prefs.subAccounts === "object" ? prefs.subAccounts : {};
 
   for (const list of clusters.values()) {
     const months = new Set(list.map((t) => t.month));
@@ -722,12 +723,17 @@ function addDaysISO(isoDate, days) {
     const daysSinceLast = Math.round((maxDateMs - lastMs) / 86400000);
     const active = daysSinceLast <= Math.max(medianGap * 1.5, 45);
     const nextDate = addDaysISO(last.date, Math.max(1, medianGap));
+    const detectedAccount = last.account || "Compte principal";
+    const customAccount = String(subAccounts[last.norm] || "").trim();
+    const effectiveAccount = customAccount || detectedAccount;
 
     subscriptions.push({
       norm: last.norm,
       label: last.label,
       category: last.category,
-      account: last.account,
+      account: effectiveAccount,
+      detectedAccount,
+      accountOverridden: Boolean(customAccount && customAccount !== detectedAccount),
       amount: refAmt,
       annualCost: refAmt * perYear,
       monthlyCost: (refAmt * perYear) / 12,
@@ -1001,6 +1007,7 @@ export function computeUpcomingCalendar(txs, subscriptions, referenceDateISO = n
     norm: t.norm,
     label: t.label,
     category: t.category,
+    account: t.account || "Compte principal",
     cadence: "Prélevé",
     amount: Math.abs(t.amount),
     paid: true,
@@ -1030,6 +1037,8 @@ export function computeUpcomingCalendar(txs, subscriptions, referenceDateISO = n
           norm: s.norm,
           label: s.label,
           category: s.category,
+          account: s.account || "Compte principal",
+          detectedAccount: s.detectedAccount || s.account || "Compte principal",
           cadence: s.cadence,
           amount: s.amount,
           paid: false,
@@ -1093,6 +1102,8 @@ export function computeUpcomingCalendar(txs, subscriptions, referenceDateISO = n
     totalRemaining,
     totalPaid,
     countRemaining: upcomingItems.length,
+    paidItems,
+    upcomingItems,
     itemsByDate,
     allItems,
     weeks,

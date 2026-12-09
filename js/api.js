@@ -138,6 +138,9 @@ export async function syncAccountAllPages(
   let bankName = "";
   let syncedAt = new Date().toISOString();
   let batches = 0;
+  let rawCount = 0;
+  let droppedCount = 0;
+  let pagesFetched = 0;
   const maxClientBatches = 8;
 
   while (batches < maxClientBatches) {
@@ -162,10 +165,15 @@ export async function syncAccountAllPages(
 
     if (Array.isArray(res.booked)) allBooked.push(...res.booked);
     if (Array.isArray(res.pending)) allPending.push(...res.pending);
+    rawCount += Number(res.rawCount || 0);
+    droppedCount += Number(res.droppedCount || 0);
+    pagesFetched += Number(res.pagesFetched || 0);
     if (batches === 1 && res.balance) balance = res.balance;
     if (res.account) accountMeta = res.account;
     if (res.bankName) bankName = res.bankName;
     if (res.syncedAt) syncedAt = res.syncedAt;
+    if (res.effectiveDateFrom !== undefined) activeDateFrom = res.effectiveDateFrom;
+    activeStrategy = res.effectiveStrategy ?? null;
 
     if (typeof onPage === "function") {
       onPage({ batches, bookedCount: allBooked.length, pendingCount: allPending.length });
@@ -174,8 +182,6 @@ export async function syncAccountAllPages(
     if (!res.continuationKey) {
       break;
     }
-    if (res.effectiveDateFrom !== undefined) activeDateFrom = res.effectiveDateFrom;
-    if (res.effectiveStrategy) activeStrategy = res.effectiveStrategy;
     continuationKey = res.continuationKey;
   }
 
@@ -187,6 +193,11 @@ export async function syncAccountAllPages(
     pending: allPending,
     balance,
     syncedAt,
+    rawCount,
+    droppedCount,
+    pagesFetched,
+    effectiveDateFrom: activeDateFrom ?? null,
+    effectiveStrategy: activeStrategy ?? null,
   };
 }
 
@@ -600,6 +611,7 @@ export const SYNCABLE_PREF_KEYS = [
   "refunds",
   "renamedDefaults",
   "rules",
+  "subAccounts",
   "tags",
   "theme",
   "tolPct",

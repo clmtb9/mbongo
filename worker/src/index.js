@@ -560,6 +560,8 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
             effectiveDateFrom: txResult.effectiveDateFrom || null,
             effectiveStrategy: txResult.effectiveStrategy || null,
             pagesFetched: txResult.pagesFetched,
+            rawCount: txResult.rawCount ?? 0,
+            droppedCount: txResult.droppedCount ?? 0,
             syncedAt,
           },
           200,
@@ -654,7 +656,8 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
       cors
     );
   } catch (err) {
-    const status = err instanceof EnableBankingError && err.status >= 400 ? err.status : 500;
+    let status = err instanceof EnableBankingError && err.status >= 400 ? err.status : 500;
+    if (status === 401) status = 502;
     return jsonResponse(
       {
         ok: false,

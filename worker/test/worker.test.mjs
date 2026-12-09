@@ -5,6 +5,8 @@ import { generateKeyPairSync, createVerify } from "node:crypto";
 import { signEnableBankingJWT, timingSafeEqual } from "../src/crypto.js";
 import {
   computeStableAccountId,
+  fetchAccountBalance,
+  fetchAccountTransactions,
   maskIban,
   normalizeTransaction,
 } from "../src/enablebanking.js";
@@ -557,4 +559,190 @@ test("worker HTTP flow: auth, CORS, health, connect -> callback, renewal, sync p
     )
   ).json();
   assert.equal(prefsAfterDel.exists, false);
+});
+
+test("enablebanking v45: comma amounts, DEBIT/PENDING variants, 0-tx longest fallbacks, PSU 403 retry, upstream 401->502", async () => {
+  const { pkcs8Pem } = generateTestKeys();
+  const kv = createMockKV();
+  const env = {
+    EB_APP_ID: "app-uuid-test",
+    EB_PRIVATE_KEY: pkcs8Pem,
+    API_TOKEN: "my-secret-token",
+    MBONGO_APP_URL: "https://clmtb9.github.io/mbongo/",
+    MBONGO_KV: kv,
+  };
+
+  // 1. Normalization of French comma decimals & PENDING/DEBIT/expected_booking_date
+  const commaPending = normalizeTransaction({
+    status: "PENDING",
+    expected_booking_date: "2026-12-10",
+    credit_debit_indicator: "DEBIT",
+    transaction_amount: { amount: "12,50", currency: "EUR" },
+    creditor: { name: "SNCF" },
+    entry_reference: "pdng-comma-1",
+  });
+  assert.deepEqual(commaPending, {
+    status: "PDNG",
+    date: "2026-12-10",
+    label: "SNCF",
+    amount: -12.5,
+    currency: "EUR",
+    ref: "pdng-comma-1",
+    bankCat: "",
+  });
+
+  // 2. strategy=longest returns 200 empty -> auto-fallback to strategy=default + 89d -> finds txs
+  const seenUrlsCase1 = [];
+  const fetchLongestEmpty = async (urlStr) => {
+    const u = new URL(urlStr);
+    seenUrlsCase1.push(u.search);
+    if (u.searchParams.get("strategy") === "longest") {
+      return new Response(JSON.stringify({ transactions: [], continuation_key: null }), { status: 200 });
+    }
+    if (u.searchParams.get("date_from")) {
+      return new Response(
+        JSON.stringify({
+          transactions: [
+            {
+              status: "BOOK",
+              booking_date: "2026-12-08",
+              credit_debit_indicator: "DBIT",
+              transaction_amount: { amount: "45.00", currency: "EUR" },
+              creditor: { name: "Super U" },
+              entry_reference: "ce-89d-1",
+            },
+          ],
+          continuation_key: null,
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({ transactions: [] }), { status: 200 });
+  };
+
+  const resCase1 = await fetchAccountTransactions(
+    env,
+    "acc-ce-1",
+    { full: true },
+    fetchLongestEmpty
+  );
+  assert.equal(seenUrlsCase1.length, 2);
+  assert.ok(seenUrlsCase1[0].includes("strategy=longest"));
+  assert.ok(seenUrlsCase1[1].includes("strategy=default") && seenUrlsCase1[1].includes("date_from="));
+  assert.equal(resCase1.booked.length, 1);
+  assert.equal(resCase1.rawCount, 1);
+  assert.equal(resCase1.effectiveStrategy, "default");
+
+  // 3. strategy=longest empty AND 89d rejected -> fallback to bare /transactions
+  const seenUrlsCase2 = [];
+  const fetchPlainFallback = async (urlStr) => {
+    const u = new URL(urlStr);
+    seenUrlsCase2.push(u.search);
+    if (u.searchParams.get("strategy") === "longest") {
+      return new Response(JSON.stringify({ transactions: [] }), { status: 200 });
+    }
+    if (u.searchParams.get("date_from")) {
+      return new Response(JSON.stringify({ error: "WRONG_TRANSACTIONS_PERIOD", message: "Max period exceeded" }), {
+        status: 400,
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        transactions: [
+          {
+            status: "BOOK",
+            booking_date: "2026-12-07",
+            credit_debit_indicator: "CRDT",
+            transaction_amount: { amount: "1200,00", currency: "EUR" },
+            debtor: { name: "Virement" },
+            entry_reference: "ce-plain-1",
+          },
+        ],
+      }),
+      { status: 200 }
+    );
+  };
+
+  const resCase2 = await fetchAccountTransactions(
+    env,
+    "acc-ce-2",
+    { full: true },
+    fetchPlainFallback
+  );
+  assert.equal(seenUrlsCase2.length, 3);
+  assert.equal(seenUrlsCase2[2], "");
+  assert.equal(resCase2.effectiveStrategy, null);
+  assert.equal(resCase2.booked[0].amount, 1200);
+
+  // 4. 403 with PSU headers retries without PSU headers on both transactions & balance
+  const psuCalls = [];
+  const fetchPsu403 = async (urlStr, opts = {}) => {
+    const hasPsu = Boolean(opts.headers?.["Psu-Ip-Address"]);
+    psuCalls.push({ path: new URL(urlStr).pathname, hasPsu });
+    if (hasPsu) {
+      return new Response(JSON.stringify({ error: "FORBIDDEN", message: "PSU rejected" }), { status: 403 });
+    }
+    if (urlStr.includes("/balances")) {
+      return new Response(
+        JSON.stringify({ balances: [{ balance_type: "CLAV", balance_amount: { amount: "950,40", currency: "EUR" } }] }),
+        { status: 200 }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        transactions: [
+          {
+            status: "BOOK",
+            booking_date: "2026-12-08",
+            credit_debit_indicator: "DBIT",
+            transaction_amount: { amount: "9.90", currency: "EUR" },
+            creditor: { name: "Apple" },
+          },
+        ],
+      }),
+      { status: 200 }
+    );
+  };
+
+  const txPsu = await fetchAccountTransactions(
+    env,
+    "acc-ce-3",
+    { full: true, psuIp: "198.51.100.1", psuUserAgent: "Agent" },
+    fetchPsu403
+  );
+  const balPsu = await fetchAccountBalance(
+    env,
+    "acc-ce-3",
+    { psuIp: "198.51.100.1", psuUserAgent: "Agent" },
+    fetchPsu403
+  );
+  assert.equal(txPsu.booked.length, 1);
+  assert.equal(balPsu.amount, 950.4);
+  assert.equal(balPsu.balanceType, "CLAV");
+  assert.ok(psuCalls.some((c) => c.path.endsWith("/transactions") && c.hasPsu));
+  assert.ok(psuCalls.some((c) => c.path.endsWith("/transactions") && !c.hasPsu));
+  assert.ok(psuCalls.some((c) => c.path.endsWith("/balances") && !c.hasPsu));
+
+  // 5. Upstream Enable Banking 401 returns 502 from worker (never confused with invalid API_TOKEN 401)
+  await kv.put(
+    "conn:c-401",
+    JSON.stringify({
+      id: "c-401",
+      aspspName: "Caisse d'Epargne",
+      accounts: [{ uid: "u-401", stableId: "s-401", name: "Compte Chèque" }],
+    })
+  );
+  const upstream401Res = await handleRequest(
+    new Request("https://proxy.workers.dev/sync", {
+      method: "POST",
+      headers: { Authorization: "Bearer my-secret-token", "Content-Type": "application/json" },
+      body: JSON.stringify({ connectionId: "c-401", accountUid: "u-401" }),
+    }),
+    env,
+    async () =>
+      new Response(JSON.stringify({ error: "UNAUTHORIZED", message: "Upstream bank auth failed" }), { status: 401 })
+  );
+  assert.equal(upstream401Res.status, 502);
+  const upstream401Json = await upstream401Res.json();
+  assert.equal(upstream401Json.errorCode, "UNAUTHORIZED");
 });
