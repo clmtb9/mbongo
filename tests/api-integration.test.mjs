@@ -38,6 +38,7 @@ import {
   ARROW_OUT_SVG,
   CATEGORY_ICON_BANK,
   getCategoryIconSvg,
+  getCategoryIconTone,
   inferCategoryIconId,
 } from "../js/icons.js";
 
@@ -585,10 +586,14 @@ test("category icon bank and resolution rules keep arrows for uncategorized/tran
   assert.equal(CATEGORY_ICON_BANK[0].id, "arrow");
   for (const item of CATEGORY_ICON_BANK) {
     assert.ok(item.label);
-    if (item.id !== "arrow") {
+    if (item.id === "arrow") {
+      assert.equal(getCategoryIconTone(item.id), "");
+    } else {
       assert.ok(item.svg && item.svg.startsWith("<svg"), `Icon ${item.id} must have valid SVG`);
+      assert.ok(getCategoryIconTone(item.id).length > 0, `Icon ${item.id} must have a soft color tone`);
     }
   }
+  assert.equal(getCategoryIconTone("unknown-id"), "");
   assert.equal(getCategoryIconSvg("arrow", "exp"), ARROW_OUT_SVG);
   assert.equal(getCategoryIconSvg("arrow", "inc"), ARROW_IN_SVG);
   assert.notEqual(getCategoryIconSvg("cart", "exp"), ARROW_OUT_SVG);

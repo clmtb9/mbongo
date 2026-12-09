@@ -64,6 +64,8 @@ html, body {
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   min-height: 100%;
+  max-width: 100%;
+  overflow-x: clip;
 }
 
 body {
@@ -144,18 +146,22 @@ body {
 
 /* Conteneur principal */
 .lr-main {
+  width: 100%;
   max-width: 760px;
   margin: 0 auto;
   padding: 20px 16px;
   display: flex;
   flex-direction: column;
   gap: 28px;
+  overflow-x: clip;
 }
 
 .lr-section {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 h2 {
@@ -385,6 +391,8 @@ small, .muted {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* Lignes d'options (.opt) (14px) */
@@ -397,6 +405,12 @@ small, .muted {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
+}
+.opt > span,
+.opt > div {
+  min-width: 0;
 }
 
 /* Barres de progression catégories */
@@ -478,6 +492,8 @@ input[type="date"],
 select,
 textarea {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   background-color: var(--card);
   color: var(--text);
   border: 1px solid var(--line);
@@ -498,6 +514,7 @@ select {
   padding-right: 36px;
   font-weight: 500;
   cursor: pointer;
+  text-overflow: ellipsis;
 }
 select:hover {
   background-color: var(--card-hover);
@@ -516,6 +533,8 @@ input:focus, select:focus, textarea:focus {
   bottom: 0;
   left: 0;
   right: 0;
+  width: 100%;
+  max-width: 100vw;
   z-index: 35;
   background: var(--card);
   border-top: 1px solid var(--line);
@@ -523,10 +542,11 @@ input:focus, select:focus, textarea:focus {
 }
 
 .lr-nav-inner {
+  width: 100%;
   max-width: 760px;
   margin: 0 auto;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;
 }
 
@@ -536,6 +556,8 @@ input:focus, select:focus, textarea:focus {
   align-items: center;
   justify-content: center;
   gap: 3px;
+  min-width: 0;
+  overflow: hidden;
   padding: 6px 4px;
   border: none;
   background: transparent;
@@ -546,6 +568,12 @@ input:focus, select:focus, textarea:focus {
   border-radius: 12px;
   cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease;
+}
+.lr-nav-btn span {
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .lr-nav-btn:hover {
   background: var(--card-hover);
@@ -1089,16 +1117,25 @@ body.modal-open {
   border-radius: 10px;
 }
 
+/* Sécurité anti-débordement horizontal sur cartes et listes */
+.lr-card,
+.lr-list,
+.item,
+details {
+  min-width: 0;
+  max-width: 100%;
+}
+
 /* Symboles par catégorie & banque de symboles */
 .item-icon.clickable {
   cursor: pointer;
   background: var(--bg);
   font-family: inherit;
   padding: 0;
-  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease, filter 0.15s ease;
 }
 .item-icon.clickable:hover {
-  background: var(--card-hover);
+  filter: brightness(1.08);
   border-color: var(--muted);
 }
 .item-icon.clickable:active {
@@ -1108,10 +1145,17 @@ body.modal-open {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
   color: var(--muted);
   flex-shrink: 0;
+}
+.lr-cat-inline-icon svg {
+  width: 14px;
+  height: 14px;
 }
 .lr-icon-grid {
   display: grid;
@@ -1134,19 +1178,74 @@ body.modal-open {
   cursor: pointer;
   padding: 0;
   font-family: inherit;
-  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.08s ease, filter 0.12s ease;
 }
 .lr-icon-choice:hover {
-  background: var(--card-hover);
+  filter: brightness(1.1);
   border-color: var(--muted);
 }
 .lr-icon-choice:active {
   transform: scale(0.94);
+}
+
+/* Couleurs légères par catégorie (mode sombre par défaut) */
+.ic-tone-indigo { --ic-fg: #818cf8; --ic-bg: rgba(129, 140, 248, 0.13); --ic-bd: rgba(129, 140, 248, 0.28); }
+.ic-tone-amber  { --ic-fg: #fbbf24; --ic-bg: rgba(251, 191, 36, 0.13);  --ic-bd: rgba(251, 191, 36, 0.28); }
+.ic-tone-emerald{ --ic-fg: #34d399; --ic-bg: rgba(52, 211, 153, 0.13);  --ic-bd: rgba(52, 211, 153, 0.28); }
+.ic-tone-orange { --ic-fg: #fb923c; --ic-bg: rgba(251, 146, 60, 0.13);  --ic-bd: rgba(251, 146, 60, 0.28); }
+.ic-tone-sky    { --ic-fg: #38bdf8; --ic-bg: rgba(56, 189, 248, 0.13);  --ic-bd: rgba(56, 189, 248, 0.28); }
+.ic-tone-blue   { --ic-fg: #60a5fa; --ic-bg: rgba(96, 165, 250, 0.13);  --ic-bd: rgba(96, 165, 250, 0.28); }
+.ic-tone-teal   { --ic-fg: #2dd4bf; --ic-bg: rgba(45, 212, 191, 0.13);  --ic-bd: rgba(45, 212, 191, 0.28); }
+.ic-tone-violet { --ic-fg: #a78bfa; --ic-bg: rgba(167, 139, 250, 0.13); --ic-bd: rgba(167, 139, 250, 0.28); }
+.ic-tone-pink   { --ic-fg: #f472b6; --ic-bg: rgba(244, 114, 182, 0.13); --ic-bd: rgba(244, 114, 182, 0.28); }
+.ic-tone-rose   { --ic-fg: #fb7185; --ic-bg: rgba(251, 113, 133, 0.13); --ic-bd: rgba(251, 113, 133, 0.28); }
+.ic-tone-lime   { --ic-fg: #a3e635; --ic-bg: rgba(163, 230, 53, 0.13);  --ic-bd: rgba(163, 230, 53, 0.28); }
+.ic-tone-slate  { --ic-fg: #94a3b8; --ic-bg: rgba(148, 163, 184, 0.13); --ic-bd: rgba(148, 163, 184, 0.28); }
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) .ic-tone-indigo  { --ic-fg: #4f46e5; --ic-bg: rgba(79, 70, 229, 0.09);  --ic-bd: rgba(79, 70, 229, 0.22); }
+  :root:not([data-theme='dark']) .ic-tone-amber   { --ic-fg: #d97706; --ic-bg: rgba(217, 119, 6, 0.09);  --ic-bd: rgba(217, 119, 6, 0.22); }
+  :root:not([data-theme='dark']) .ic-tone-emerald { --ic-fg: #059669; --ic-bg: rgba(5, 150, 105, 0.09);  --ic-bd: rgba(5, 150, 105, 0.22); }
+  :root:not([data-theme='dark']) .ic-tone-orange  { --ic-fg: #ea580c; --ic-bg: rgba(234, 88, 12, 0.09);  --ic-bd: rgba(234, 88, 12, 0.22); }
+  :root:not([data-theme='dark']) .ic-tone-sky     { --ic-fg: #0284c7; --ic-bg: rgba(2, 132, 199, 0.09);  --ic-bd: rgba(2, 132, 199, 0.22); }
+  :root:not([data-theme='dark']) .ic-tone-blue    { --ic-fg: #2563eb; --ic-bg: rgba(37, 99, 235, 0.09);  --ic-bd: rgba(37, 99, 235, 0.22); }
+  :root:not([data-theme='dark']) .ic-tone-teal    { --ic-fg: #0d9488; --ic-bg: rgba(13, 148, 136, 0.09); --ic-bd: rgba(13, 148, 136, 0.22); }
+  :root:not([data-theme='dark']) .ic-tone-violet  { --ic-fg: #7c3aed; --ic-bg: rgba(124, 58, 237, 0.09); --ic-bd: rgba(124, 58, 237, 0.22); }
+  :root:not([data-theme='dark']) .ic-tone-pink    { --ic-fg: #db2777; --ic-bg: rgba(219, 39, 119, 0.09); --ic-bd: rgba(219, 39, 119, 0.22); }
+  :root:not([data-theme='dark']) .ic-tone-rose    { --ic-fg: #e11d48; --ic-bg: rgba(225, 29, 72, 0.09);  --ic-bd: rgba(225, 29, 72, 0.22); }
+  :root:not([data-theme='dark']) .ic-tone-lime    { --ic-fg: #65a30d; --ic-bg: rgba(101, 163, 13, 0.09); --ic-bd: rgba(101, 163, 13, 0.22); }
+  :root:not([data-theme='dark']) .ic-tone-slate   { --ic-fg: #475569; --ic-bg: rgba(71, 85, 105, 0.09);  --ic-bd: rgba(71, 85, 105, 0.22); }
+}
+:root[data-theme='light'] .ic-tone-indigo  { --ic-fg: #4f46e5; --ic-bg: rgba(79, 70, 229, 0.09);  --ic-bd: rgba(79, 70, 229, 0.22); }
+:root[data-theme='light'] .ic-tone-amber   { --ic-fg: #d97706; --ic-bg: rgba(217, 119, 6, 0.09);  --ic-bd: rgba(217, 119, 6, 0.22); }
+:root[data-theme='light'] .ic-tone-emerald { --ic-fg: #059669; --ic-bg: rgba(5, 150, 105, 0.09);  --ic-bd: rgba(5, 150, 105, 0.22); }
+:root[data-theme='light'] .ic-tone-orange  { --ic-fg: #ea580c; --ic-bg: rgba(234, 88, 12, 0.09);  --ic-bd: rgba(234, 88, 12, 0.22); }
+:root[data-theme='light'] .ic-tone-sky     { --ic-fg: #0284c7; --ic-bg: rgba(2, 132, 199, 0.09);  --ic-bd: rgba(2, 132, 199, 0.22); }
+:root[data-theme='light'] .ic-tone-blue    { --ic-fg: #2563eb; --ic-bg: rgba(37, 99, 235, 0.09);  --ic-bd: rgba(37, 99, 235, 0.22); }
+:root[data-theme='light'] .ic-tone-teal    { --ic-fg: #0d9488; --ic-bg: rgba(13, 148, 136, 0.09); --ic-bd: rgba(13, 148, 136, 0.22); }
+:root[data-theme='light'] .ic-tone-violet  { --ic-fg: #7c3aed; --ic-bg: rgba(124, 58, 237, 0.09); --ic-bd: rgba(124, 58, 237, 0.22); }
+:root[data-theme='light'] .ic-tone-pink    { --ic-fg: #db2777; --ic-bg: rgba(219, 39, 119, 0.09); --ic-bd: rgba(219, 39, 119, 0.22); }
+:root[data-theme='light'] .ic-tone-rose    { --ic-fg: #e11d48; --ic-bg: rgba(225, 29, 72, 0.09);  --ic-bd: rgba(225, 29, 72, 0.22); }
+:root[data-theme='light'] .ic-tone-lime    { --ic-fg: #65a30d; --ic-bg: rgba(101, 163, 13, 0.09); --ic-bd: rgba(101, 163, 13, 0.22); }
+:root[data-theme='light'] .ic-tone-slate   { --ic-fg: #475569; --ic-bg: rgba(71, 85, 105, 0.09);  --ic-bd: rgba(71, 85, 105, 0.22); }
+
+.item-icon[class*="ic-tone-"],
+.lr-cat-inline-icon[class*="ic-tone-"],
+.lr-icon-choice[class*="ic-tone-"] {
+  color: var(--ic-fg);
+  background: var(--ic-bg);
+  border-color: var(--ic-bd);
+}
+.item-icon.bad {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.28);
+  color: var(--bad);
 }
 .lr-icon-choice.active {
   background: var(--accent);
   color: var(--accent-fg);
   border-color: var(--accent);
 }
+
 
 
