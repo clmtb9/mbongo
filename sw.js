@@ -1,4 +1,4 @@
-const CACHE_NAME = "mbongo-pwa-v27";
+const CACHE_NAME = "mbongo-pwa-v31";
 const ASSETS = [
   "./",
   "./index.html",
@@ -22,7 +22,13 @@ const ASSETS = [
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS))
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.all(
+        ASSETS.map((url) =>
+          cache.add(new Request(url, { cache: "reload" })).catch(() => cache.add(url))
+        )
+      )
+    )
   );
   self.skipWaiting();
 });
@@ -36,15 +42,17 @@ self.addEventListener("activate", (event) => {
   self.clients.claim();
 });
 
-// Network-First pour HTML & manifest (évite de rester bloqué sur un ancien manifeste/cache),
-// Stale-While-Revalidate pour les autres ressources statiques.
+// Network-First pour HTML, manifest, JS & CSS (évite de rester bloqué sur une ancienne version),
+// Stale-While-Revalidate pour les icônes et autres ressources statiques.
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET" || !event.request.url.startsWith("http")) return;
   const url = new URL(event.request.url);
   const isNetworkFirst =
     event.request.mode === "navigate" ||
     url.pathname.endsWith("/manifest.json") ||
-    url.pathname.endsWith("/index.html");
+    url.pathname.endsWith("/index.html") ||
+    url.pathname.endsWith(".js") ||
+    url.pathname.endsWith(".css");
 
   if (isNetworkFirst) {
     event.respondWith(

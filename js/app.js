@@ -10,15 +10,25 @@ import {
 } from "./store.js";
 import { hashBuffer, parseBankCSV } from "./csv.js";
 import {
+  addCategory,
+  addKeywordRule,
   buildDataset,
   computeForecast,
   computeSummary,
-  DEFAULT_EXPENSE_RULES,
-  DEFAULT_INCOME_RULES,
+  DEFAULT_FALLBACK_EXPENSE,
+  DEFAULT_FALLBACK_INCOME,
+  deleteCategory,
   detectUnusualExpenses,
   fmtAmount,
   fmtMonthLabel,
+  getCategories,
+  getEffectiveDefaultName,
+  hasModifiedDefaultCategories,
+  isFixedCategory,
+  isSavingsCategory,
   monthlySeries,
+  renameCategory,
+  restoreDefaultCategories,
 } from "./engine.js";
 
 // Icônes SVG inline LaRuche (stroke="currentColor", stroke-width="2", round)
@@ -35,6 +45,8 @@ const ICONS = {
   out: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>',
   upload: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>',
   trash: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
+  edit: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>',
+  x: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
   chevron: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
   check: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
   download: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
@@ -62,12 +74,18 @@ async function triggerPWAInstall() {
   }
 }
 
+async function exportCurrentConfig() {
+  const json = await exportBackupJSON();
+  const blob = new Blob([json], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `mbongo_sauvegarde_${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast("Configuration exportée (.json)");
+}
+
 function updateInstallUI() {
-  const headerBtn = document.getElementById("btn-install");
-  if (headerBtn) {
-    const canInstall = !!window.__deferredInstallPrompt && !isStandalonePWA();
-    headerBtn.hidden = !canInstall;
-  }
   if (state.tab === "settings") {
     render();
   }
@@ -85,6 +103,7 @@ const state = {
   subsSubTab: "list",
   simInclHousing: false,
   simChecked: new Set(),
+  catMgrFlow: "exp",
 };
 
 function esc(str) {
@@ -153,6 +172,16 @@ function rebuild() {
     state.selectedMonth = months.length ? months[months.length - 1] : "ALL";
   } else if (state.selectedMonth === "ALL" && months.length && !state._userPickedAll) {
     state.selectedMonth = months[months.length - 1];
+  }
+  if (state.categoryFilter !== "ALL") {
+    const validCats = new Set([
+      ...getCategories("exp", state.prefs, true),
+      ...getCategories("inc", state.prefs, true),
+      ...state.dataset.txs.map((t) => t.category),
+    ]);
+    if (!validCats.has(state.categoryFilter)) {
+      state.categoryFilter = "ALL";
+    }
   }
   updateHeader();
   render();
@@ -334,17 +363,17 @@ function renderOverview() {
   }
 
   const isPriv = !!state.prefs.private;
-  const s = computeSummary(state.dataset.txs, state.selectedMonth);
+  const s = computeSummary(state.dataset.txs, state.selectedMonth, state.prefs);
   const rtlCls = s.remainingToLive > 0 ? "ok" : s.remainingToLive < 0 ? "bad" : "";
   const rateTxt = s.savingsRate !== null ? `${s.savingsRate.toFixed(0)} %` : "—";
   const budgets = state.prefs.budgets || {};
 
   const upcomingSubs = state.dataset.subscriptions.filter((s) => s.active).slice(0, 4);
-  const series = monthlySeries(state.dataset.txs);
+  const series = monthlySeries(state.dataset.txs, state.prefs);
   const latestMonth = state.dataset.allMonths[state.dataset.allMonths.length - 1];
   const selIdx = state.dataset.allMonths.indexOf(state.selectedMonth);
   const prevMonth = state.selectedMonth !== "ALL" && selIdx > 0 ? state.dataset.allMonths[selIdx - 1] : null;
-  const prevSummary = prevMonth ? computeSummary(state.dataset.txs, prevMonth) : null;
+  const prevSummary = prevMonth ? computeSummary(state.dataset.txs, prevMonth, state.prefs) : null;
   const prevCatMap = prevSummary ? new Map(prevSummary.categories.map((c) => [c.name, c.total])) : null;
   const expDeltaPct =
     prevSummary && prevSummary.totalExp > 0
@@ -352,9 +381,9 @@ function renderOverview() {
       : null;
 
   const forecast = state.selectedMonth === latestMonth
-    ? computeForecast(state.dataset.txs, state.dataset.subscriptions, latestMonth)
+    ? computeForecast(state.dataset.txs, state.dataset.subscriptions, latestMonth, state.prefs)
     : null;
-  const unusual = detectUnusualExpenses(state.dataset.txs, state.selectedMonth);
+  const unusual = detectUnusualExpenses(state.dataset.txs, state.selectedMonth, 2, state.prefs);
 
   return `
     ${renderPeriodBar()}
@@ -625,9 +654,10 @@ function renderSubscriptions() {
   `;
 
   if (state.subsSubTab === "sim") {
-    const pool = state.simInclHousing
+    const housingCat = getEffectiveDefaultName("Logement/Énergie", state.prefs);
+    const pool = state.simInclHousing || !housingCat
       ? activeSubs
-      : activeSubs.filter((x) => x.category !== "Logement/Énergie");
+      : activeSubs.filter((x) => x.category !== housingCat);
     const subKey = (x) => `${x.norm}|${x.amount}`;
     const chosen = pool.filter((x) => state.simChecked.has(subKey(x)));
     const savedAnnual = chosen.reduce((s, x) => s + (x.annualCost ?? x.amount * 12), 0);
@@ -658,10 +688,14 @@ function renderSubscriptions() {
       </section>
 
       <section class="lr-section">
-        <div class="opt">
-          <span>Inclure « Logement/Énergie »</span>
-          <input type="checkbox" id="sim-incl-housing" ${state.simInclHousing ? "checked" : ""} style="width:18px;height:18px;" />
-        </div>
+        ${
+          housingCat
+            ? `<div class="opt">
+                <span>Inclure « ${esc(housingCat)} »</span>
+                <input type="checkbox" id="sim-incl-housing" ${state.simInclHousing ? "checked" : ""} style="width:18px;height:18px;" />
+              </div>`
+            : ""
+        }
 
         <div class="lr-list">
           ${
@@ -750,9 +784,12 @@ function renderSubscriptions() {
                   }</small>
                   </div>
                 </div>
-                <div class="item-right">
-                  <div class="item-amount">${esc(fmtAmount(-sub.amount, isPriv))}</div>
-                  <small>${sub.count}×${sub.manual ? " · Manuel" : ""}</small>
+                <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                  <div class="item-right">
+                    <div class="item-amount">${esc(fmtAmount(-sub.amount, isPriv))}</div>
+                    <small>${sub.count}×${sub.manual ? " · Manuel" : ""}</small>
+                  </div>
+                  <button type="button" class="btn btn-ghost btn-icon" data-exclude-sub="${esc(sub.norm)}" title="Ne pas compter comme abonnement" aria-label="Retirer ${esc(sub.label)} des abonnements">${ICONS.x}</button>
                 </div>
               </div>
             `
@@ -761,21 +798,62 @@ function renderSubscriptions() {
         }
       </div>
     </section>
+
+    ${(() => {
+      const recFlags = state.prefs.recFlags || {};
+      const excludedNorms = Object.entries(recFlags)
+        .filter(([k, v]) => v === false && !k.startsWith("tx:") && !k.startsWith("ref:"))
+        .map(([k]) => k);
+      if (!excludedNorms.length) return "";
+      const labelByNorm = new Map();
+      for (const t of state.dataset.txs) {
+        if (t.flow === "exp" && !labelByNorm.has(t.norm)) labelByNorm.set(t.norm, t.label);
+      }
+      return `
+        <section class="lr-section">
+          <details class="lr-card" id="excluded-subs-details" style="padding:14px 16px;" ${state._excludedSubsOpen ? "open" : ""}>
+            <summary style="cursor:pointer;font-weight:600;list-style:none;display:flex;justify-content:space-between;align-items:center;">
+              <span>Exclus des abonnements</span>
+              <small class="tnum">${excludedNorms.length}</small>
+            </summary>
+            <div class="lr-list" style="margin-top:10px;">
+              ${excludedNorms
+                .map(
+                  (norm) => `
+                <div class="opt" style="padding:8px 12px;">
+                  <span class="item-title" style="font-size:0.9rem;">${esc(labelByNorm.get(norm) || norm)}</span>
+                  <button type="button" class="btn btn-secondary" data-restore-sub="${esc(norm)}" style="padding:5px 10px;font-size:0.8rem;flex-shrink:0;">Rétablir</button>
+                </div>
+              `
+                )
+                .join("")}
+            </div>
+          </details>
+        </section>
+      `;
+    })()}
   `;
 }
 
 function renderSettings() {
   const theme = state.prefs.theme || "auto";
-  const allCats = Array.from(
-    new Set([
-      ...Object.keys(DEFAULT_EXPENSE_RULES),
-      ...Object.keys(state.prefs.rules || {}),
-    ])
-  );
+  const expCats = getCategories("exp", state.prefs, false);
+  const incCats = getCategories("inc", state.prefs, false);
+  const catFlow = state.catMgrFlow === "inc" ? "inc" : "exp";
+  const managedCats = catFlow === "inc" ? incCats : expCats;
+  const fallbackName = catFlow === "inc" ? DEFAULT_FALLBACK_INCOME : DEFAULT_FALLBACK_EXPENSE;
+  const catCounts = new Map();
+  for (const t of state.dataset.txs) {
+    if (t.flow === catFlow) {
+      catCounts.set(t.category, (catCounts.get(t.category) || 0) + 1);
+    }
+  }
+  const hasModDefaults = hasModifiedDefaultCategories(catFlow, state.prefs);
+
   const budgets = state.prefs.budgets || {};
   const customRules = state.prefs.rules || {};
-  const ruleCat = state.ruleEditCat || allCats[0];
-  const customKws = customRules[ruleCat] || [];
+  const ruleCat = expCats.includes(state.ruleEditCat) ? state.ruleEditCat : (expCats[0] || "");
+  const customKws = (ruleCat && customRules[ruleCat]) || [];
 
   return `
     <section class="lr-section">
@@ -821,9 +899,58 @@ function renderSettings() {
     </section>
 
     <section class="lr-section">
+      <h2>Catégories</h2>
+      <details class="lr-card" id="cats-details" style="padding:14px 16px;" ${state._catsOpen ? "open" : ""}>
+        <summary style="cursor:pointer;font-weight:600;list-style:none;display:flex;justify-content:space-between;align-items:center;">
+          <span>Gérer les catégories</span>
+          <small class="tnum">${expCats.length} dép. · ${incCats.length} rev.</small>
+        </summary>
+        <div style="margin-top:12px;display:flex;flex-direction:column;gap:10px;">
+          <div class="lr-period-bar">
+            <button type="button" class="lr-chip ${catFlow === "exp" ? "active" : ""}" data-catmgr-flow="exp">Dépenses (${expCats.length})</button>
+            <button type="button" class="lr-chip ${catFlow === "inc" ? "active" : ""}" data-catmgr-flow="inc">Revenus (${incCats.length})</button>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <input type="text" id="catmgr-new-input" placeholder="Nouvelle catégorie (${catFlow === "inc" ? "revenu" : "dépense"})…" />
+            <button class="btn btn-primary" id="catmgr-add-btn" type="button" style="flex-shrink:0;">Ajouter</button>
+          </div>
+          <div class="lr-list">
+            ${
+              managedCats.length === 0
+                ? `<small>Aucune catégorie. Ajoutez-en une ci-dessus ou rétablissez les catégories par défaut.</small>`
+                : managedCats
+                    .map((cat) => {
+                      const cnt = catCounts.get(cat) || 0;
+                      return `
+                        <div class="opt" style="padding:10px 12px;">
+                          <div style="min-width:0;flex:1;">
+                            <div class="item-title">${esc(cat)}</div>
+                            <small class="tnum">${cnt} opération${cnt > 1 ? "s" : ""}</small>
+                          </div>
+                          <div style="display:flex;gap:4px;flex-shrink:0;">
+                            <button type="button" class="btn btn-ghost btn-icon" data-cat-rename="${esc(cat)}" title="Renommer" aria-label="Renommer ${esc(cat)}">${ICONS.edit}</button>
+                            <button type="button" class="btn btn-ghost btn-icon" data-cat-delete="${esc(cat)}" title="Supprimer" aria-label="Supprimer ${esc(cat)}">${ICONS.trash}</button>
+                          </div>
+                        </div>
+                      `;
+                    })
+                    .join("")
+            }
+          </div>
+          <small>Les opérations non classées vont automatiquement dans « ${esc(fallbackName)} ».</small>
+          ${
+            hasModDefaults
+              ? `<button class="btn btn-secondary" id="catmgr-restore-btn" type="button">Rétablir les catégories par défaut</button>`
+              : ""
+          }
+        </div>
+      </details>
+    </section>
+
+    <section class="lr-section">
       <h2>Budgets mensuels (€)</h2>
       <div class="lr-list">
-        ${allCats
+        ${expCats
           .map(
             (cat) => `
           <div class="opt">
@@ -840,30 +967,34 @@ function renderSettings() {
 
     <section class="lr-section">
       <h2>Règles par mots-clés</h2>
-      <details class="lr-card" style="padding:14px 16px;" ${state._rulesOpen ? "open" : ""}>
+      <details class="lr-card" id="rules-details" style="padding:14px 16px;" ${state._rulesOpen ? "open" : ""}>
         <summary style="cursor:pointer;font-weight:600;list-style:none;display:flex;justify-content:space-between;align-items:center;">
           <span>Mots-clés personnalisés</span>
           <small>${Object.values(customRules).reduce((s, a) => s + a.length, 0)} règle(s)</small>
         </summary>
         <div style="margin-top:12px;display:flex;flex-direction:column;gap:10px;">
-          <select id="rule-cat-select">
-            ${allCats.map((c) => `<option value="${esc(c)}" ${c === ruleCat ? "selected" : ""}>${esc(c)}</option>`).join("")}
-          </select>
-          <div style="display:flex;gap:8px;">
-            <input type="text" id="rule-kw-input" placeholder="Ajouter un mot-clé (ex. picard)" />
-            <button class="btn btn-primary" id="rule-kw-add" type="button" style="flex-shrink:0;">Ajouter</button>
-          </div>
           ${
-            customKws.length
-              ? `<div style="display:flex;flex-wrap:wrap;gap:6px;">
-                  ${customKws
-                    .map(
-                      (kw) =>
-                        `<button class="lr-chip" data-del-kw="${esc(kw)}" title="Supprimer">${esc(kw)} ×</button>`
-                    )
-                    .join("")}
-                </div>`
-              : `<small>Aucun mot-clé personnalisé pour cette catégorie (les règles par défaut restent actives).</small>`
+            expCats.length
+              ? `<select id="rule-cat-select">
+                  ${expCats.map((c) => `<option value="${esc(c)}" ${c === ruleCat ? "selected" : ""}>${esc(c)}</option>`).join("")}
+                </select>
+                <div style="display:flex;gap:8px;">
+                  <input type="text" id="rule-kw-input" placeholder="Ajouter un mot-clé (ex. picard)" />
+                  <button class="btn btn-primary" id="rule-kw-add" type="button" style="flex-shrink:0;">Ajouter</button>
+                </div>
+                ${
+                  customKws.length
+                    ? `<div style="display:flex;flex-wrap:wrap;gap:6px;">
+                        ${customKws
+                          .map(
+                            (kw) =>
+                              `<button class="lr-chip" data-del-kw="${esc(kw)}" title="Supprimer">${esc(kw)} ×</button>`
+                          )
+                          .join("")}
+                      </div>`
+                    : `<small>Aucun mot-clé personnalisé pour cette catégorie (les règles par défaut restent actives).</small>`
+                }`
+              : `<small>Créez d'abord une catégorie de dépenses pour ajouter des règles par mots-clés.</small>`
           }
         </div>
       </details>
@@ -891,15 +1022,120 @@ function renderSettings() {
           : `<small style="text-align:center;display:block;">Pour installer : Chrome Android → menu ⋮ → « Ajouter à l'écran d'accueil » → « Installer » (iOS : Partager → Sur l'écran d'accueil)</small>`
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v27</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v31</small>
     </section>
   `;
 }
 
+function openRenameCatModal(flow, catName) {
+  const modal = document.getElementById("modal-content");
+  modal.innerHTML = `
+    <div>
+      <h2>Renommer la catégorie</h2>
+      <div style="font-weight:700;margin-top:4px;">${esc(catName)}</div>
+      <small>Les opérations, budgets, remboursements et règles associés suivront automatiquement.</small>
+    </div>
+    <div>
+      <small>Nouveau nom</small>
+      <input type="text" id="rename-cat-input" value="${esc(catName)}" style="margin-top:4px;" />
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button class="btn btn-secondary" id="rename-cat-cancel" type="button">Annuler</button>
+      <button class="btn btn-primary" id="rename-cat-save" type="button">Enregistrer</button>
+    </div>
+  `;
+  openModal();
+
+  const input = document.getElementById("rename-cat-input");
+  input.focus();
+  input.select();
+
+  const submit = () => {
+    const res = renameCategory(state.prefs, flow, catName, input.value);
+    if (!res.ok) {
+      toast(res.error);
+      input.focus();
+      return;
+    }
+    if (!res.unchanged) {
+      if (state.categoryFilter === catName) state.categoryFilter = res.name;
+      if (state.ruleEditCat === catName) state.ruleEditCat = res.name;
+      savePrefs(state.prefs);
+      state._catsOpen = true;
+      closeModal();
+      rebuild();
+      toast(`Catégorie renommée : ${res.name}`);
+    } else {
+      closeModal();
+    }
+  };
+
+  document.getElementById("rename-cat-cancel").onclick = closeModal;
+  document.getElementById("rename-cat-save").onclick = submit;
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submit();
+    }
+  };
+}
+
+function openDeleteCatModal(flow, catName) {
+  const fb = flow === "inc" ? DEFAULT_FALLBACK_INCOME : DEFAULT_FALLBACK_EXPENSE;
+  const affectedCount = state.dataset.txs.filter((t) => t.flow === flow && t.category === catName).length;
+  const otherCats = getCategories(flow, state.prefs, false).filter((c) => c !== catName);
+
+  const modal = document.getElementById("modal-content");
+  modal.innerHTML = `
+    <div>
+      <h2>Supprimer la catégorie</h2>
+      <div style="font-weight:700;margin-top:4px;">${esc(catName)}</div>
+      <small class="tnum">${
+        affectedCount > 0
+          ? `${affectedCount} opération${affectedCount > 1 ? "s utilisent" : " utilise"} actuellement cette catégorie.`
+          : "Aucune opération n'utilise actuellement cette catégorie."
+      }</small>
+    </div>
+    <div>
+      <small>Réaffecter les opérations vers</small>
+      <select id="del-cat-target" style="margin-top:4px;">
+        <option value="${esc(fb)}">${esc(fb)} (par défaut)</option>
+        ${otherCats.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("")}
+      </select>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button class="btn btn-secondary" id="del-cat-cancel" type="button">Annuler</button>
+      <button class="btn btn-danger" id="del-cat-confirm" type="button">Supprimer</button>
+    </div>
+  `;
+  openModal();
+
+  document.getElementById("del-cat-cancel").onclick = closeModal;
+  document.getElementById("del-cat-confirm").onclick = () => {
+    const target = document.getElementById("del-cat-target").value;
+    const res = deleteCategory(state.prefs, flow, catName, target, state.dataset.txs);
+    if (!res.ok) {
+      toast(res.error);
+      return;
+    }
+    if (state.categoryFilter === catName) state.categoryFilter = "ALL";
+    if (state.ruleEditCat === catName) state.ruleEditCat = "";
+    savePrefs(state.prefs);
+    state._catsOpen = true;
+    closeModal();
+    rebuild();
+    toast(`Catégorie « ${catName} » supprimée`);
+  };
+}
+
 function openCatFilterModal() {
-  const allCats = Array.from(new Set(state.dataset.txs.map((t) => t.category))).sort((a, b) =>
-    a.localeCompare(b, "fr")
-  );
+  const allCats = Array.from(
+    new Set([
+      ...getCategories("exp", state.prefs, true),
+      ...getCategories("inc", state.prefs, true),
+      ...state.dataset.txs.map((t) => t.category),
+    ])
+  ).sort((a, b) => a.localeCompare(b, "fr"));
   const modal = document.getElementById("modal-content");
   modal.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -936,24 +1172,26 @@ function openCatFilterModal() {
 
 function openTxModal(tx) {
   const isPriv = !!state.prefs.private;
-  const customCats = tx.flow === "exp"
-    ? Object.keys(state.prefs.rules || {})
-    : Object.keys(state.prefs.incomeRules || {});
-  const baseCats = tx.flow === "exp"
-    ? [...Object.keys(DEFAULT_EXPENSE_RULES), ...customCats, "Autre"]
-    : [...Object.keys(DEFAULT_INCOME_RULES), ...customCats, "Autres revenus"];
+  const baseCats = getCategories(tx.flow, state.prefs, true);
   const cats = Array.from(new Set([...baseCats, tx.category].filter(Boolean)));
 
-  const txType = tx.flow === "inc" ? "Revenu" : tx.recurring ? "Récurrent" : "Ponctuel";
-  const isFixed = tx.recurring || tx.category === "Logement/Énergie" || tx.category === "Frais bancaires";
-  const txNature =
-    tx.flow === "inc"
-      ? "Entrée"
-      : tx.category === "Épargne/Virements internes"
-      ? "Épargne / Interne"
-      : isFixed
-      ? "Charge fixe"
-      : "Dépense variable";
+  const buildBadgesHtml = (t) => {
+    const tType = t.flow === "inc" ? "Revenu" : t.recurring ? "Récurrent" : "Ponctuel";
+    const tFixed = t.recurring || isFixedCategory(t.category, state.prefs);
+    const tNature =
+      t.flow === "inc"
+        ? "Entrée"
+        : isSavingsCategory(t.category, state.prefs)
+        ? "Épargne / Interne"
+        : tFixed
+        ? "Charge fixe"
+        : "Dépense variable";
+    return `
+      <span class="lr-badge ${t.flow === "inc" || t.recurring ? "ok" : ""}">${esc(tType)}</span>
+      <span class="lr-badge">${esc(tNature)}</span>
+      ${t.refundCat ? `<span class="lr-badge ok">Remb. ${esc(t.refundCat)}</span>` : ""}
+    `;
+  };
 
   const sub = tx.flow === "exp"
     ? state.dataset.subscriptions.find((s) => s.norm === tx.norm && s.active) ||
@@ -973,7 +1211,7 @@ function openTxModal(tx) {
         <div style="min-width:0;">
           <h2>Détail de l'opération</h2>
           <div style="font-weight:700;font-size:1.08rem;margin-top:3px;word-break:break-word;">${esc(tx.label)}</div>
-          <small>${esc(tx.catReason || "Classement automatique")}</small>
+          <small id="modal-cat-reason">${esc(tx.catReason || "Classement automatique")}</small>
         </div>
       </div>
       <div class="tnum ${tx.flow === "inc" ? "ok" : "bad"}" style="font-size:1.25rem;font-weight:700;flex-shrink:0;">
@@ -981,10 +1219,8 @@ function openTxModal(tx) {
       </div>
     </div>
 
-    <div style="display:flex;flex-wrap:wrap;gap:6px;">
-      <span class="lr-badge ${tx.flow === "inc" || tx.recurring ? "ok" : ""}">${esc(txType)}</span>
-      <span class="lr-badge">${esc(txNature)}</span>
-      ${tx.refundCat ? `<span class="lr-badge ok">Remb. ${esc(tx.refundCat)}</span>` : ""}
+    <div id="modal-badges" style="display:flex;flex-wrap:wrap;gap:6px;">
+      ${buildBadgesHtml(tx)}
     </div>
 
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
@@ -1013,7 +1249,10 @@ function openTxModal(tx) {
     }
 
     <div>
-      <h2 style="margin-bottom:6px;">Catégorie</h2>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <h2>Catégorie</h2>
+        <button type="button" class="btn btn-ghost" id="modal-manage-cats" style="padding:2px 8px;font-size:0.78rem;">Gérer</button>
+      </div>
       <button type="button" class="lr-select-btn" id="modal-cat-btn">
         <span id="modal-cat-label">${esc(currentCat)}</span>
         ${ICONS.chevron}
@@ -1056,8 +1295,7 @@ function openTxModal(tx) {
         <h2 style="margin-bottom:6px;">Remboursement</h2>
         <select id="modal-refund-select">
           <option value="">Non (revenu normal)</option>
-          ${[...Object.keys(DEFAULT_EXPENSE_RULES), ...Object.keys(state.prefs.rules || {})]
-            .filter((v, i, a) => a.indexOf(v) === i)
+          ${getCategories("exp", state.prefs, false)
             .map(
               (c) => `<option value="${esc(c)}" ${c === tx.refundCat ? "selected" : ""}>Déduire de : ${esc(c)}</option>`
             )
@@ -1103,25 +1341,63 @@ function openTxModal(tx) {
   const catList = document.getElementById("modal-cat-list");
   const newCatInput = document.getElementById("modal-new-cat");
   const newCatBtn = document.getElementById("modal-new-cat-btn");
+  const manageCatsBtn = document.getElementById("modal-manage-cats");
   const tagsInput = document.getElementById("modal-tags-input");
   const recEl = document.getElementById("modal-rec-toggle");
   const refundEl = document.getElementById("modal-refund-select");
+
+  if (manageCatsBtn) {
+    manageCatsBtn.onclick = () => {
+      state.catMgrFlow = tx.flow;
+      state._catsOpen = true;
+      state.tab = "settings";
+      closeModal();
+      render();
+      const el = document.getElementById("cats-details");
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+  }
+
+  const catReasonEl = document.getElementById("modal-cat-reason");
+  const badgesEl = document.getElementById("modal-badges");
+
+  const renderModalCatList = () => {
+    const liveCats = Array.from(new Set([...getCategories(tx.flow, state.prefs, true), currentCat].filter(Boolean)));
+    catList.innerHTML = liveCats
+      .map(
+        (c) => `
+      <button type="button" class="lr-cat-opt ${c === currentCat ? "active" : ""}" data-pick-cat="${esc(c)}">
+        <span>${esc(c)}</span>
+        ${c === currentCat ? ICONS.check : ""}
+      </button>
+    `
+      )
+      .join("");
+    catList.querySelectorAll("[data-pick-cat]").forEach((el) => {
+      el.onclick = () => applyCategory(el.dataset.pickCat);
+    });
+  };
+
+  const refreshTxModal = () => {
+    const fresh = state.dataset.txs.find((t) => t.id === tx.id);
+    if (!fresh) return;
+    currentCat = fresh.category;
+    catLabel.textContent = fresh.category;
+    if (catReasonEl) catReasonEl.textContent = fresh.catReason || "Classement automatique";
+    if (badgesEl) badgesEl.innerHTML = buildBadgesHtml(fresh);
+    renderModalCatList();
+  };
 
   const applyCategory = (pickedCat) => {
     currentCat = pickedCat;
     catLabel.textContent = pickedCat;
     catPicker.style.display = "none";
-    catList.querySelectorAll("[data-pick-cat]").forEach((el) => {
-      const isAct = el.dataset.pickCat === pickedCat;
-      el.classList.toggle("active", isAct);
-      const oldSvg = el.querySelector("svg");
-      if (oldSvg) oldSvg.remove();
-      if (isAct) el.insertAdjacentHTML("beforeend", ICONS.check);
-    });
     state.prefs.corrections = state.prefs.corrections || {};
+    delete state.prefs.corrections[tx.id];
     state.prefs.corrections[tx.norm] = pickedCat;
     savePrefs(state.prefs);
     rebuild();
+    refreshTxModal();
     toast(`Catégorie : ${pickedCat}`);
   };
 
@@ -1129,31 +1405,22 @@ function openTxModal(tx) {
     catPicker.style.display = catPicker.style.display === "none" ? "block" : "none";
   };
 
-  catList.querySelectorAll("[data-pick-cat]").forEach((el) => {
-    el.onclick = () => applyCategory(el.dataset.pickCat);
-  });
+  renderModalCatList();
 
   const commitNewCat = () => {
-    const typed = newCatInput.value.trim().replace(/\s+/g, " ");
-    if (!typed) {
-      toast("Saisissez un nom de catégorie");
+    const res = addCategory(state.prefs, tx.flow, newCatInput.value);
+    if (!res.ok) {
+      if (res.reason === "name" && res.existing) {
+        newCatInput.value = "";
+        applyCategory(res.existing);
+        toast(`Catégorie existante sélectionnée : ${res.existing}`);
+        return;
+      }
+      toast(res.error);
       newCatInput.focus();
       return;
     }
-    const existing = cats.find((c) => c.toLowerCase() === typed.toLowerCase());
-    const finalCat = existing || typed;
-    if (!existing) {
-      const ruleKey = tx.flow === "exp" ? "rules" : "incomeRules";
-      state.prefs[ruleKey] = state.prefs[ruleKey] || {};
-      if (!state.prefs[ruleKey][finalCat]) state.prefs[ruleKey][finalCat] = [];
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "lr-cat-opt";
-      btn.dataset.pickCat = finalCat;
-      btn.innerHTML = `<span>${esc(finalCat)}</span>`;
-      btn.onclick = () => applyCategory(finalCat);
-      catList.appendChild(btn);
-    }
+    const finalCat = res.name;
     newCatInput.value = "";
     applyCategory(finalCat);
   };
@@ -1176,16 +1443,19 @@ function openTxModal(tx) {
     else delete state.prefs.tags[tx.norm];
     savePrefs(state.prefs);
     rebuild();
+    refreshTxModal();
     toast("Tags enregistrés");
   };
 
   if (recEl) {
     recEl.onchange = () => {
       state.prefs.recFlags = state.prefs.recFlags || {};
+      delete state.prefs.recFlags[tx.id];
       state.prefs.recFlags[tx.norm] = recEl.checked;
       savePrefs(state.prefs);
       rebuild();
-      toast(recEl.checked ? "Marqué récurrent" : "Marqué ponctuel");
+      refreshTxModal();
+      toast(recEl.checked ? "Marqué récurrent" : "Retiré des abonnements");
     };
   }
 
@@ -1196,6 +1466,7 @@ function openTxModal(tx) {
       else delete state.prefs.refunds[tx.norm];
       savePrefs(state.prefs);
       rebuild();
+      refreshTxModal();
       toast(refundEl.value ? `Remboursement → ${refundEl.value}` : "Revenu normal");
     };
   }
@@ -1288,10 +1559,57 @@ function bindViewEvents() {
 
   document.querySelectorAll("[data-sub-norm]").forEach((el) => {
     el.onclick = () => {
-      const tx = state.dataset.txs.find((t) => t.norm === el.dataset.subNorm && t.flow === "exp");
+      const norm = el.dataset.subNorm;
+      const tx =
+        state.dataset.txs.find((t) => t.norm === norm && t.flow === "exp" && t.recurring) ||
+        state.dataset.txs.find((t) => t.norm === norm && t.flow === "exp");
       if (tx) openTxModal(tx);
     };
   });
+
+  document.querySelectorAll("[data-exclude-sub]").forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const norm = el.dataset.excludeSub;
+      state.prefs.recFlags = state.prefs.recFlags || {};
+      for (const t of state.dataset.txs) {
+        if (t.norm === norm && t.id in state.prefs.recFlags) {
+          delete state.prefs.recFlags[t.id];
+        }
+      }
+      state.prefs.recFlags[norm] = false;
+      for (const k of Array.from(state.simChecked)) {
+        if (k.startsWith(`${norm}|`)) state.simChecked.delete(k);
+      }
+      savePrefs(state.prefs);
+      rebuild();
+      toast("Retiré des abonnements");
+    };
+  });
+
+  document.querySelectorAll("[data-restore-sub]").forEach((el) => {
+    el.onclick = () => {
+      const norm = el.dataset.restoreSub;
+      if (state.prefs.recFlags) {
+        delete state.prefs.recFlags[norm];
+        for (const t of state.dataset.txs) {
+          if (t.norm === norm && t.id in state.prefs.recFlags) {
+            delete state.prefs.recFlags[t.id];
+          }
+        }
+      }
+      savePrefs(state.prefs);
+      rebuild();
+      toast("Rétabli dans la détection d'abonnements");
+    };
+  });
+
+  const excludedSubsDetails = document.getElementById("excluded-subs-details");
+  if (excludedSubsDetails) {
+    excludedSubsDetails.ontoggle = () => {
+      state._excludedSubsOpen = excludedSubsDetails.open;
+    };
+  }
 
   const setupDrop = (zoneId, inputId) => {
     const zone = document.getElementById(zoneId);
@@ -1390,6 +1708,73 @@ function bindViewEvents() {
     };
   }
 
+  const catsDetails = document.getElementById("cats-details");
+  if (catsDetails) {
+    catsDetails.ontoggle = () => {
+      state._catsOpen = catsDetails.open;
+    };
+  }
+  document.querySelectorAll("[data-catmgr-flow]").forEach((el) => {
+    el.onclick = () => {
+      state.catMgrFlow = el.dataset.catmgrFlow;
+      state._catsOpen = true;
+      render();
+    };
+  });
+  const catMgrInput = document.getElementById("catmgr-new-input");
+  const catMgrAdd = document.getElementById("catmgr-add-btn");
+  if (catMgrAdd && catMgrInput) {
+    const addNewCat = () => {
+      const flow = state.catMgrFlow === "inc" ? "inc" : "exp";
+      const res = addCategory(state.prefs, flow, catMgrInput.value);
+      if (!res.ok) {
+        toast(res.error);
+        catMgrInput.focus();
+        return;
+      }
+      savePrefs(state.prefs);
+      state._catsOpen = true;
+      rebuild();
+      toast(`Catégorie « ${res.name} » ajoutée`);
+    };
+    catMgrAdd.onclick = addNewCat;
+    catMgrInput.onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addNewCat();
+      }
+    };
+  }
+  document.querySelectorAll("[data-cat-rename]").forEach((el) => {
+    el.onclick = () => {
+      const flow = state.catMgrFlow === "inc" ? "inc" : "exp";
+      openRenameCatModal(flow, el.dataset.catRename);
+    };
+  });
+  document.querySelectorAll("[data-cat-delete]").forEach((el) => {
+    el.onclick = () => {
+      const flow = state.catMgrFlow === "inc" ? "inc" : "exp";
+      openDeleteCatModal(flow, el.dataset.catDelete);
+    };
+  });
+  const catMgrRestore = document.getElementById("catmgr-restore-btn");
+  if (catMgrRestore) {
+    catMgrRestore.onclick = () => {
+      const flow = state.catMgrFlow === "inc" ? "inc" : "exp";
+      restoreDefaultCategories(state.prefs, flow);
+      savePrefs(state.prefs);
+      state._catsOpen = true;
+      rebuild();
+      toast("Catégories par défaut rétablies");
+    };
+  }
+
+  const rulesDetails = document.getElementById("rules-details");
+  if (rulesDetails) {
+    rulesDetails.ontoggle = () => {
+      state._rulesOpen = rulesDetails.open;
+    };
+  }
   const ruleCatSel = document.getElementById("rule-cat-select");
   if (ruleCatSel) {
     ruleCatSel.onchange = (e) => {
@@ -1402,18 +1787,19 @@ function bindViewEvents() {
   const ruleKwAdd = document.getElementById("rule-kw-add");
   if (ruleKwAdd && ruleKwInput) {
     const addKw = () => {
-      const kw = ruleKwInput.value.trim().toLowerCase();
-      if (!kw) return;
-      const cat = state.ruleEditCat || Object.keys(DEFAULT_EXPENSE_RULES)[0];
-      state.prefs.rules = state.prefs.rules || {};
-      state.prefs.rules[cat] = state.prefs.rules[cat] || [];
-      if (!state.prefs.rules[cat].includes(kw)) {
-        state.prefs.rules[cat].push(kw);
-        savePrefs(state.prefs);
-        state._rulesOpen = true;
-        rebuild();
-        toast(`Mot-clé « ${kw} » ajouté`);
+      const expCats = getCategories("exp", state.prefs, false);
+      const cat = expCats.includes(state.ruleEditCat) ? state.ruleEditCat : expCats[0];
+      if (!cat) return;
+      const res = addKeywordRule(state.prefs, cat, ruleKwInput.value);
+      if (!res.ok) {
+        toast(res.error);
+        ruleKwInput.focus();
+        return;
       }
+      savePrefs(state.prefs);
+      state._rulesOpen = true;
+      rebuild();
+      toast(`Mot-clé « ${res.kw} » ajouté`);
     };
     ruleKwAdd.onclick = addKw;
     ruleKwInput.onkeydown = (e) => {
@@ -1425,7 +1811,9 @@ function bindViewEvents() {
   }
   document.querySelectorAll("[data-del-kw]").forEach((el) => {
     el.onclick = () => {
-      const cat = state.ruleEditCat || Object.keys(DEFAULT_EXPENSE_RULES)[0];
+      const expCats = getCategories("exp", state.prefs, false);
+      const cat = expCats.includes(state.ruleEditCat) ? state.ruleEditCat : expCats[0];
+      if (!cat) return;
       const list = (state.prefs.rules && state.prefs.rules[cat]) || [];
       state.prefs.rules[cat] = list.filter((k) => k !== el.dataset.delKw);
       savePrefs(state.prefs);
@@ -1437,15 +1825,7 @@ function bindViewEvents() {
 
   const btnExport = document.getElementById("btn-export-json");
   if (btnExport) {
-    btnExport.onclick = async () => {
-      const json = await exportBackupJSON();
-      const blob = new Blob([json], { type: "application/json" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = `mbongo_sauvegarde_${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(a.href);
-    };
+    btnExport.onclick = exportCurrentConfig;
   }
 
   const impJson = document.getElementById("input-import-json");
@@ -1486,8 +1866,13 @@ function bindViewEvents() {
         }
         await Promise.all([
           fetch("./index.html", { cache: "reload" }).catch(() => {}),
-          fetch("./manifest.json?v=27", { cache: "reload" }).catch(() => {}),
+          fetch("./manifest.json?v=31", { cache: "reload" }).catch(() => {}),
           fetch("./sw.js", { cache: "reload" }).catch(() => {}),
+          fetch("./css/laruche.css", { cache: "reload" }).catch(() => {}),
+          fetch("./js/app.js", { cache: "reload" }).catch(() => {}),
+          fetch("./js/engine.js", { cache: "reload" }).catch(() => {}),
+          fetch("./js/store.js", { cache: "reload" }).catch(() => {}),
+          fetch("./js/csv.js", { cache: "reload" }).catch(() => {}),
         ]);
       } catch {
         // ignore and force reload
@@ -1527,15 +1912,22 @@ async function init() {
   }
   applyThemeAttr();
 
-  const btnInstall = document.getElementById("btn-install");
-  if (btnInstall) {
-    btnInstall.innerHTML = ICONS.download;
-    btnInstall.onclick = () => triggerPWAInstall();
+  const btnExportHeader = document.getElementById("btn-export-header");
+  if (btnExportHeader) {
+    btnExportHeader.innerHTML = ICONS.download;
+    btnExportHeader.onclick = exportCurrentConfig;
   }
   window.addEventListener("mbongo-install-ready", updateInstallUI);
   window.addEventListener("mbongo-install-done", () => {
     toast("Mbongo installée");
     updateInstallUI();
+  });
+  window.addEventListener("storage", (e) => {
+    if (e.key === "mbongo_prefs_v1") {
+      state.prefs = loadPrefs();
+      applyThemeAttr();
+      rebuild();
+    }
   });
 
   document.getElementById("btn-private").onclick = () => {

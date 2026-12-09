@@ -70,6 +70,305 @@ export const DEFAULT_INCOME_RULES = {
 
 export const FIXED_CATEGORIES = new Set(["Logement/Énergie", "Frais bancaires", "Abonnements/High-Tech"]);
 export const SAVINGS_CATEGORY = "Épargne/Virements internes";
+export const DEFAULT_FALLBACK_EXPENSE = "Autre";
+export const DEFAULT_FALLBACK_INCOME = "Autres revenus";
+
+export function getEffectiveDefaultName(defaultKey, prefs = {}) {
+  const deleted = new Set([
+    ...(prefs.deletedExpenseCats || []),
+    ...(prefs.deletedIncomeCats || []),
+  ]);
+  if (deleted.has(defaultKey)) return null;
+  return (prefs.renamedDefaults && prefs.renamedDefaults[defaultKey]) || defaultKey;
+}
+
+export function isSavingsCategory(cat, prefs = {}) {
+  const eff = getEffectiveDefaultName(SAVINGS_CATEGORY, prefs);
+  return eff !== null && cat === eff;
+}
+
+export function isFixedCategory(cat, prefs = {}) {
+  for (const defCat of FIXED_CATEGORIES) {
+    const eff = getEffectiveDefaultName(defCat, prefs);
+    if (eff !== null && cat === eff) return true;
+  }
+  return false;
+}
+
+export function getEffectiveRules(flow, prefs = {}) {
+  const defaults = flow === "exp" ? DEFAULT_EXPENSE_RULES : DEFAULT_INCOME_RULES;
+  const customMap = flow === "exp" ? (prefs.rules || {}) : (prefs.incomeRules || {});
+  const deleted = new Set(flow === "exp" ? (prefs.deletedExpenseCats || []) : (prefs.deletedIncomeCats || []));
+  const renamed = prefs.renamedDefaults || {};
+  const effective = {};
+
+  for (const [defCat, defKws] of Object.entries(defaults)) {
+    if (deleted.has(defCat)) continue;
+    const name = renamed[defCat] || defCat;
+    const extra = Array.isArray(customMap[name]) ? customMap[name] : [];
+    effective[name] = Array.from(new Set([...defKws, ...extra]));
+  }
+
+  for (const [customCat, customKws] of Object.entries(customMap)) {
+    if (!(customCat in effective)) {
+      effective[customCat] = Array.isArray(customKws) ? [...customKws] : [];
+    }
+  }
+
+  return effective;
+}
+
+export function getCategories(flow, prefs = {}, includeFallback = false) {
+  const cats = Object.keys(getEffectiveRules(flow, prefs));
+  if (includeFallback) {
+    const fb = flow === "exp" ? DEFAULT_FALLBACK_EXPENSE : DEFAULT_FALLBACK_INCOME;
+    if (!cats.includes(fb)) cats.push(fb);
+  }
+  return cats;
+}
+
+function findOriginalDefaultKey(flow, currentName, prefs = {}) {
+  const defaults = flow === "exp" ? DEFAULT_EXPENSE_RULES : DEFAULT_INCOME_RULES;
+  const deleted = new Set(flow === "exp" ? (prefs.deletedExpenseCats || []) : (prefs.deletedIncomeCats || []));
+  const renamed = prefs.renamedDefaults || {};
+  for (const defCat of Object.keys(defaults)) {
+    if (deleted.has(defCat)) continue;
+    if ((renamed[defCat] || defCat) === currentName) return defCat;
+  }
+  return null;
+}
+
+export function hasModifiedDefaultCategories(flow, prefs = {}) {
+  const defaults = flow === "exp" ? DEFAULT_EXPENSE_RULES : DEFAULT_INCOME_RULES;
+  const deleted = flow === "exp" ? (prefs.deletedExpenseCats || []) : (prefs.deletedIncomeCats || []);
+  if (deleted.length > 0) return true;
+  const renamed = prefs.renamedDefaults || {};
+  return Object.keys(defaults).some((k) => renamed[k] && renamed[k] !== k);
+}
+
+export function canonicalCatKey(str) {
+  return foldText(str)
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function stemWord(w) {
+  return w.length >= 4 && (w.endsWith("s") || w.endsWith("x")) ? w.slice(0, -1) : w;
+}
+
+function canonicalTokens(str) {
+  return canonicalCatKey(str).split(" ").filter(Boolean).map(stemWord).join(" ");
+}
+
+export function findCategoryConflict(prefs, flow, rawName, excludeName = null) {
+  const name = String(rawName || "").trim().replace(/\s+/g, " ");
+  const key = canonicalCatKey(name);
+  const toks = canonicalTokens(name);
+  if (!key) return null;
+
+  const fb = flow === "exp" ? DEFAULT_FALLBACK_EXPENSE : DEFAULT_FALLBACK_INCOME;
+  if (canonicalCatKey(fb) === key || canonicalTokens(fb) === toks) {
+    return {
+      reason: "reserved",
+      existing: fb,
+      error: `« ${fb} » est réservée par le système.`,
+    };
+  }
+
+  const existing = getCategories(flow, prefs, false);
+  for (const c of existing) {
+    if (excludeName && c === excludeName) continue;
+    if (canonicalCatKey(c) === key || canonicalTokens(c) === toks) {
+      return {
+        reason: "name",
+        existing: c,
+        error: `La catégorie « ${c} » existe déjà.`,
+      };
+    }
+  }
+
+  for (const c of existing) {
+    if (excludeName && c === excludeName) continue;
+    const segments = c.split(/[/,&-]+/).map((s) => s.trim()).filter(Boolean);
+    if (segments.length > 1) {
+      const segMatch = segments.find((seg) => canonicalCatKey(seg) === key || canonicalTokens(seg) === toks);
+      if (segMatch) {
+        return {
+          reason: "segment",
+          existing: c,
+          error: `« ${name} » correspond déjà à la catégorie « ${c} ».`,
+        };
+      }
+    }
+  }
+
+  const effectiveRules = getEffectiveRules(flow, prefs);
+  for (const [cat, kws] of Object.entries(effectiveRules)) {
+    if (excludeName && cat === excludeName) continue;
+    const kwMatch = kws.find((kw) => {
+      const kwKey = canonicalCatKey(kw);
+      return kwKey && (kwKey === key || canonicalTokens(kw) === toks);
+    });
+    if (kwMatch) {
+      return {
+        reason: "keyword",
+        existing: cat,
+        keyword: kwMatch,
+        error: `« ${name} » est déjà un mot-clé de la catégorie « ${cat} ».`,
+      };
+    }
+  }
+
+  return null;
+}
+
+export function addKeywordRule(prefs, cat, rawKw) {
+  const kw = foldText(rawKw);
+  if (!kw) return { ok: false, error: "Saisissez un mot-clé." };
+  const effectiveRules = getEffectiveRules("exp", prefs);
+  for (const [otherCat, kws] of Object.entries(effectiveRules)) {
+    if (kws.some((k) => foldText(k) === kw)) {
+      if (otherCat === cat) {
+        return { ok: false, error: `Le mot-clé « ${kw} » existe déjà dans « ${cat} ».` };
+      }
+      return { ok: false, error: `Le mot-clé « ${kw} » est déjà utilisé par « ${otherCat} ».` };
+    }
+  }
+  prefs.rules = prefs.rules || {};
+  prefs.rules[cat] = prefs.rules[cat] || [];
+  prefs.rules[cat].push(kw);
+  return { ok: true, kw };
+}
+
+export function addCategory(prefs, flow, rawName) {
+  const name = String(rawName || "").trim().replace(/\s+/g, " ");
+  if (!name) return { ok: false, error: "Saisissez un nom de catégorie." };
+  const conflict = findCategoryConflict(prefs, flow, name, null);
+  if (conflict) return { ok: false, ...conflict };
+
+  const ruleKey = flow === "exp" ? "rules" : "incomeRules";
+  prefs[ruleKey] = prefs[ruleKey] || {};
+  prefs[ruleKey][name] = [];
+  return { ok: true, name };
+}
+
+export function renameCategory(prefs, flow, oldName, rawNewName) {
+  const newName = String(rawNewName || "").trim().replace(/\s+/g, " ");
+  if (!newName) return { ok: false, error: "Saisissez un nom de catégorie." };
+  const fb = flow === "exp" ? DEFAULT_FALLBACK_EXPENSE : DEFAULT_FALLBACK_INCOME;
+  if (oldName === fb) return { ok: false, error: `« ${fb} » ne peut pas être renommée.` };
+  if (newName === oldName) return { ok: true, name: newName, unchanged: true };
+
+  const conflict = findCategoryConflict(prefs, flow, newName, oldName);
+  if (conflict) return { ok: false, ...conflict };
+
+  const ruleKey = flow === "exp" ? "rules" : "incomeRules";
+  const origDef = findOriginalDefaultKey(flow, oldName, prefs);
+  if (origDef) {
+    prefs.renamedDefaults = prefs.renamedDefaults || {};
+    if (newName === origDef) delete prefs.renamedDefaults[origDef];
+    else prefs.renamedDefaults[origDef] = newName;
+  }
+
+  prefs[ruleKey] = prefs[ruleKey] || {};
+  if (oldName in prefs[ruleKey]) {
+    prefs[ruleKey][newName] = prefs[ruleKey][oldName];
+    delete prefs[ruleKey][oldName];
+  } else if (!origDef) {
+    prefs[ruleKey][newName] = [];
+  }
+
+  if (prefs.corrections) {
+    for (const [k, v] of Object.entries(prefs.corrections)) {
+      if (v === oldName) prefs.corrections[k] = newName;
+    }
+  }
+
+  if (flow === "exp") {
+    if (prefs.budgets && oldName in prefs.budgets) {
+      prefs.budgets[newName] = prefs.budgets[oldName];
+      delete prefs.budgets[oldName];
+    }
+    if (prefs.refunds) {
+      for (const [k, v] of Object.entries(prefs.refunds)) {
+        if (v === oldName) prefs.refunds[k] = newName;
+      }
+    }
+  }
+
+  return { ok: true, name: newName };
+}
+
+export function deleteCategory(prefs, flow, catName, targetCat = "", currentTxs = []) {
+  const fb = flow === "exp" ? DEFAULT_FALLBACK_EXPENSE : DEFAULT_FALLBACK_INCOME;
+  if (catName === fb) return { ok: false, error: `« ${fb} » ne peut pas être supprimée.` };
+
+  const reassignTo = targetCat && targetCat !== catName ? targetCat : fb;
+  const ruleKey = flow === "exp" ? "rules" : "incomeRules";
+  const deletedKey = flow === "exp" ? "deletedExpenseCats" : "deletedIncomeCats";
+
+  const origDef = findOriginalDefaultKey(flow, catName, prefs);
+  if (origDef) {
+    prefs[deletedKey] = prefs[deletedKey] || [];
+    if (!prefs[deletedKey].includes(origDef)) prefs[deletedKey].push(origDef);
+    if (prefs.renamedDefaults && origDef in prefs.renamedDefaults) {
+      delete prefs.renamedDefaults[origDef];
+    }
+  }
+
+  if (prefs[ruleKey] && catName in prefs[ruleKey]) {
+    delete prefs[ruleKey][catName];
+  }
+
+  prefs.corrections = prefs.corrections || {};
+  for (const [k, v] of Object.entries(prefs.corrections)) {
+    if (v === catName) {
+      if (reassignTo !== fb) prefs.corrections[k] = reassignTo;
+      else delete prefs.corrections[k];
+    }
+  }
+
+  if (reassignTo !== fb && Array.isArray(currentTxs)) {
+    for (const tx of currentTxs) {
+      if (tx.flow === flow && tx.category === catName) {
+        prefs.corrections[tx.norm] = reassignTo;
+      }
+    }
+  }
+
+  if (flow === "exp") {
+    if (prefs.budgets && catName in prefs.budgets) {
+      delete prefs.budgets[catName];
+    }
+    if (prefs.refunds) {
+      for (const [k, v] of Object.entries(prefs.refunds)) {
+        if (v === catName) {
+          if (reassignTo !== fb) prefs.refunds[k] = reassignTo;
+          else delete prefs.refunds[k];
+        }
+      }
+    }
+  }
+
+  return { ok: true, reassignTo };
+}
+
+export function restoreDefaultCategories(prefs, flow) {
+  const defaults = flow === "exp" ? DEFAULT_EXPENSE_RULES : DEFAULT_INCOME_RULES;
+  const deletedKey = flow === "exp" ? "deletedExpenseCats" : "deletedIncomeCats";
+  if (prefs[deletedKey]) {
+    delete prefs[deletedKey];
+  }
+  if (prefs.renamedDefaults) {
+    for (const defCat of Object.keys(defaults)) {
+      const renamed = prefs.renamedDefaults[defCat];
+      if (renamed && renamed !== defCat) {
+        renameCategory(prefs, flow, renamed, defCat);
+      }
+    }
+  }
+  return { ok: true };
+}
 
 export function normalizeLabel(label) {
   const noDates = String(label || "")
@@ -92,9 +391,7 @@ function categorizeRow(norm, amount, bankCat, tid, prefs) {
   if (corrections[tid]) return { category: corrections[tid], catReason: "Correction manuelle (cette opération)" };
   if (corrections[norm]) return { category: corrections[norm], catReason: "Correction manuelle (libellé)" };
 
-  const rules = amount < 0
-    ? { ...DEFAULT_EXPENSE_RULES, ...(prefs.rules || {}) }
-    : { ...DEFAULT_INCOME_RULES, ...(prefs.incomeRules || {}) };
+  const rules = getEffectiveRules(amount < 0 ? "exp" : "inc", prefs);
 
   for (const [cat, keywords] of Object.entries(rules)) {
     const matched = keywords.find((kw) => kw && norm.includes(foldText(kw)));
@@ -108,7 +405,7 @@ function categorizeRow(norm, amount, bankCat, tid, prefs) {
     if (match) return { category: match, catReason: `Catégorie banque « ${bankCat} »` };
   }
   return {
-    category: amount < 0 ? "Autre" : "Autres revenus",
+    category: amount < 0 ? DEFAULT_FALLBACK_EXPENSE : DEFAULT_FALLBACK_INCOME,
     catReason: "Catégorie par défaut",
   };
 }
@@ -269,28 +566,19 @@ function addDaysISO(isoDate, days) {
   for (const list of clusters.values()) {
     const months = new Set(list.map((t) => t.month));
     const hasForcedYes = list.some((t) => t._flag === true);
-    const hasForcedNo = list.every((t) => t._flag === false);
-    const isSavings = list.every((t) => t.category === SAVINGS_CATEGORY);
+    const hasForcedNo = !hasForcedYes && list.some((t) => t._flag === false);
+    const isSavings = list.every((t) => isSavingsCategory(t.category, prefs));
 
     const sortedAsc = [...list].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     const last = sortedAsc[sortedAsc.length - 1];
     const isPrlv = sortedAsc.some((t) => t.isPrlv);
-    const isFixedCat = FIXED_CATEGORIES.has(last.category);
+    const isFixedCat = isFixedCategory(last.category, prefs);
     const ns = normStats.get(last.norm);
     const normOpsPerMonth = ns ? ns.count / Math.max(1, ns.months.size) : 1;
     const amounts = sortedAsc.map((t) => Math.abs(t.amount));
     const avg = amounts.reduce((a, b) => a + b, 0) / amounts.length;
     const maxDev = Math.max(...amounts.map((a) => Math.abs(a - avg) / Math.max(1, avg)));
     const maxAbsDiff = Math.max(...amounts.map((a) => Math.abs(a - avg)));
-
-    // Éviter les faux positifs (courses, restaurants) qui reviennent plusieurs fois par mois
-    const likelyNonSub = !isPrlv && !isFixedCat && (normOpsPerMonth > 1.4 || (maxDev > 0.05 && maxAbsDiff > 1));
-    const isRecurrent = (months.size >= 2 && !hasForcedNo && !isSavings && !likelyNonSub) || hasForcedYes;
-    if (!isRecurrent) continue;
-
-    for (const t of list) t.recurring = true;
-
-    const refAmt = referenceAmount(amounts);
 
     const gaps = [];
     for (let i = 1; i < sortedAsc.length; i++) {
@@ -301,6 +589,21 @@ function addDaysISO(isoDate, days) {
     }
     gaps.sort((a, b) => a - b);
     const medianGap = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 30;
+    const erraticGaps =
+      gaps.length >= 2 &&
+      gaps[gaps.length - 1] - gaps[0] > Math.max(25, medianGap * 1.5);
+
+    // Éviter les faux positifs (courses, restaurants, achats irréguliers)
+    const likelyNonSub =
+      !isPrlv &&
+      !isFixedCat &&
+      (normOpsPerMonth > 1.4 || (maxDev > 0.05 && maxAbsDiff > 1) || erraticGaps);
+    const isRecurrent = (months.size >= 2 && !hasForcedNo && !isSavings && !likelyNonSub) || hasForcedYes;
+    if (!isRecurrent) continue;
+
+    for (const t of list) t.recurring = true;
+
+    const refAmt = referenceAmount(amounts);
     const { label: cadence, perYear } = estimateFrequency(medianGap);
 
     const lastMs = new Date(last.date + "T00:00:00").getTime();
@@ -361,8 +664,8 @@ function detectPriceIncreases(subscriptions) {
   return increases.sort((a, b) => b.pct - a.pct);
 }
 
-export function detectUnusualExpenses(txs, selectedMonth, stdMult = 2) {
-  const expAll = txs.filter((t) => t.flow === "exp" && t.category !== SAVINGS_CATEGORY);
+export function detectUnusualExpenses(txs, selectedMonth, stdMult = 2, prefs = {}) {
+  const expAll = txs.filter((t) => t.flow === "exp" && !isSavingsCategory(t.category, prefs));
   const stats = new Map();
   for (const t of expAll) {
     if (!stats.has(t.category)) stats.set(t.category, []);
@@ -386,7 +689,7 @@ export function detectUnusualExpenses(txs, selectedMonth, stdMult = 2) {
     .slice(0, 5);
 }
 
-export function computeForecast(txs, subscriptions, month) {
+export function computeForecast(txs, subscriptions, month, prefs = {}) {
   if (!month || month === "ALL") return null;
   const monthTxs = txs.filter((t) => t.month === month);
   if (!monthTxs.length) return null;
@@ -397,13 +700,13 @@ export function computeForecast(txs, subscriptions, month) {
   const elapsed = Math.max(1, maxDay);
   const remaining = Math.max(0, daysInMonth - elapsed);
 
-  const exp = monthTxs.filter((t) => t.flow === "exp" && t.category !== SAVINGS_CATEGORY);
+  const exp = monthTxs.filter((t) => t.flow === "exp" && !isSavingsCategory(t.category, prefs));
   const inc = monthTxs.filter((t) => t.flow === "inc");
   const totalInc = inc.reduce((s, t) => s + t.amount, 0);
 
   const paidNorms = new Set(exp.filter((t) => t.recurring).map((t) => t.norm));
-  const fixedPaid = exp.filter((t) => t.recurring || FIXED_CATEGORIES.has(t.category)).reduce((s, t) => s + Math.abs(t.amount), 0);
-  const varPaid = exp.filter((t) => !t.recurring && !FIXED_CATEGORIES.has(t.category)).reduce((s, t) => s + Math.abs(t.amount), 0);
+  const fixedPaid = exp.filter((t) => t.recurring || isFixedCategory(t.category, prefs)).reduce((s, t) => s + Math.abs(t.amount), 0);
+  const varPaid = exp.filter((t) => !t.recurring && !isFixedCategory(t.category, prefs)).reduce((s, t) => s + Math.abs(t.amount), 0);
 
   // Charges fixes mensuelles actives non encore prélevées ce mois-ci
   const fixedPending = subscriptions
@@ -427,9 +730,9 @@ export function computeForecast(txs, subscriptions, month) {
   };
 }
 
-export function computeSummary(txs, selectedMonth) {
+export function computeSummary(txs, selectedMonth, prefs = {}) {
   const scoped = selectedMonth === "ALL" ? txs : txs.filter((t) => t.month === selectedMonth);
-  const exp = scoped.filter((t) => t.flow === "exp" && t.category !== SAVINGS_CATEGORY);
+  const exp = scoped.filter((t) => t.flow === "exp" && !isSavingsCategory(t.category, prefs));
   const refunds = scoped.filter((t) => t.flow === "inc" && t.refundCat);
   const inc = scoped.filter((t) => t.flow === "inc" && !t.refundCat);
 
@@ -446,7 +749,7 @@ export function computeSummary(txs, selectedMonth) {
   const recurringExp = exp.filter((t) => t.recurring).reduce((s, t) => s + Math.abs(t.amount), 0);
   const oneshotExp = Math.max(0, totalExp - recurringExp);
   const fixedExp = exp
-    .filter((t) => t.recurring || FIXED_CATEGORIES.has(t.category))
+    .filter((t) => t.recurring || isFixedCategory(t.category, prefs))
     .reduce((s, t) => s + Math.abs(t.amount), 0);
 
   const balance = totalInc - totalExp;
@@ -483,12 +786,12 @@ export function computeSummary(txs, selectedMonth) {
   };
 }
 
-export function monthlySeries(txs) {
+export function monthlySeries(txs, prefs = {}) {
   const map = new Map();
   for (const t of txs) {
     if (!map.has(t.month)) map.set(t.month, { month: t.month, exp: 0, inc: 0 });
     const row = map.get(t.month);
-    if (t.flow === "exp" && t.category !== SAVINGS_CATEGORY) {
+    if (t.flow === "exp" && !isSavingsCategory(t.category, prefs)) {
       row.exp += Math.abs(t.amount);
     } else if (t.flow === "inc" && t.refundCat) {
       row.exp = Math.max(0, row.exp - t.amount);
