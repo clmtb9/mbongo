@@ -27,9 +27,11 @@ import {
   computeUpcomingCalendar,
   deleteCategory,
   deleteMerchantAlias,
+  matchesTransactionSearch,
   renameCategory,
   resolveCategoryIconId,
   resolveMerchantAlias,
+  searchTransactionsWithFallback,
   setCategoryIcon,
   setMerchantAlias,
 } from "../js/engine.js";
@@ -651,3 +653,102 @@ test("category icon bank and resolution rules keep arrows for uncategorized/tran
   assert.equal(deleted.ok, true);
   assert.equal("Présents" in (prefs.categoryIcons || {}), false);
 });
+
+test("transaction search matches substrings, multi-word, accents, FR amounts/dates, and broadens across months/filters", () => {
+  const txs = [
+    {
+      id: "t1",
+      date: "2026-11-15",
+      month: "2026-11",
+      label: "PRLV AVANSSUR",
+      rawLabel: "PRLV SEPA AVANSSUR 001234",
+      norm: "prlv avanssur",
+      amount: -45.9,
+      flow: "exp",
+      category: "Administratif/Impôts",
+      account: "Caisse d'Épargne",
+      tags: ["Assurance"],
+    },
+    {
+      id: "t2",
+      date: "2026-12-03",
+      month: "2026-12",
+      label: "Carrefour Market",
+      rawLabel: "CB CARREFOUR MARKET",
+      norm: "carrefour market",
+      amount: -62.4,
+      flow: "exp",
+      category: "Alimentation",
+      account: "N26",
+      tags: [],
+    },
+    {
+      id: "t3",
+      date: "2026-12-05",
+      month: "2026-12",
+      label: "Pharmacie Centrale",
+      rawLabel: "CB PHARMACIE",
+      norm: "pharmacie centrale",
+      amount: -18,
+      flow: "exp",
+      category: "Santé",
+      account: "N26",
+      tags: ["Remboursable"],
+    },
+  ];
+
+  // Substring, multi-token, accents, FR decimal comma, FR date, account, tags
+  assert.equal(matchesTransactionSearch(txs[0], "ava"), true);
+  assert.equal(matchesTransactionSearch(txs[0], "AVA"), true);
+  assert.equal(matchesTransactionSearch(txs[0], "prlv ava"), true);
+  assert.equal(matchesTransactionSearch(txs[0], "45,90"), true);
+  assert.equal(matchesTransactionSearch(txs[0], "15/11/2026"), true);
+  assert.equal(matchesTransactionSearch(txs[0], "impots"), true);
+  assert.equal(matchesTransactionSearch(txs[0], "caisse epargne"), true);
+  assert.equal(matchesTransactionSearch(txs[0], "#assur"), true);
+  assert.equal(matchesTransactionSearch(txs[2], "sante 18"), true);
+  assert.equal(matchesTransactionSearch(txs[1], "ava"), false);
+
+  // Searching "ava" while selectedMonth is 2026-12 (where PRLV AVANSSUR isn't present) broadens to all months
+  const broadenedMonth = searchTransactionsWithFallback(txs, {
+    selectedAccount: "ALL",
+    selectedMonth: "2026-12",
+    flowFilter: "ALL",
+    categoryFilter: "ALL",
+    searchQuery: "ava",
+  });
+  assert.equal(broadenedMonth.pool.length, 0);
+  assert.equal(broadenedMonth.broadenedKind, "all_months");
+  assert.deepEqual(
+    broadenedMonth.displayPool.map((t) => t.id),
+    ["t1"]
+  );
+
+  // Searching "ava" while scoped to N26 + 2026-12 broadens to all history
+  const broadenedHistory = searchTransactionsWithFallback(txs, {
+    selectedAccount: "N26",
+    selectedMonth: "2026-12",
+    flowFilter: "ALL",
+    categoryFilter: "ALL",
+    searchQuery: "ava",
+  });
+  assert.equal(broadenedHistory.pool.length, 0);
+  assert.equal(broadenedHistory.broadenedKind, "all_history");
+  assert.deepEqual(
+    broadenedHistory.displayPool.map((t) => t.id),
+    ["t1"]
+  );
+
+  // Empty query respects selectedMonth strictly without broadening
+  const noQuery = searchTransactionsWithFallback(txs, {
+    selectedAccount: "ALL",
+    selectedMonth: "2026-12",
+    searchQuery: "",
+  });
+  assert.equal(noQuery.broadenedKind, null);
+  assert.deepEqual(
+    noQuery.displayPool.map((t) => t.id),
+    ["t3", "t2"]
+  );
+});
+

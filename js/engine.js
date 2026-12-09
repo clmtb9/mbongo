@@ -1177,3 +1177,161 @@ export function fmtMonthLabel(ym) {
   const names = ["Jan", "Fév", "Mar", "Avr", "Mai", "Jun", "Jul", "Aoû", "Sep", "Oct", "Nov", "Déc"];
   return `${names[Number(m) - 1] || m} ${y.slice(2)}`;
 }
+
+function normalizeSearchText(str) {
+  return foldText(String(str || "").replace(/[\u200B-\u200D\uFEFF]/g, ""));
+}
+
+export function matchesTransactionSearch(tx, query) {
+  const q = normalizeSearchText(query);
+  if (!q) return true;
+  const tokens = q.split(" ").filter(Boolean);
+  if (!tokens.length) return true;
+
+  const dateIso = String(tx?.date || "");
+  const dateFr = /^\d{4}-\d{2}-\d{2}$/.test(dateIso)
+    ? dateIso.split("-").reverse().join("/")
+    : "";
+  const num = Number(tx?.amount);
+  const amtDot = Number.isFinite(num) ? num.toFixed(2) : "";
+  const amtComma = amtDot ? amtDot.replace(".", ",") : "";
+  const absDot = Number.isFinite(num) ? Math.abs(num).toFixed(2) : "";
+  const absInt = Number.isFinite(num) && Number.isInteger(num) ? String(Math.abs(num)) : "";
+  const tagsFolded = Array.isArray(tx?.tags) ? tx.tags.map((tg) => normalizeSearchText(tg)) : [];
+
+  const haystack = [
+    normalizeSearchText(tx?.label),
+    normalizeSearchText(tx?.rawLabel),
+    normalizeSearchText(tx?.norm),
+    normalizeSearchText(tx?.category),
+    normalizeSearchText(tx?.bankCat),
+    normalizeSearchText(tx?.account),
+    normalizeSearchText(tx?.sourceName),
+    normalizeSearchText(tx?.ref),
+    dateIso,
+    dateFr,
+    amtDot,
+    amtComma,
+    absDot,
+    absInt,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return tokens.every((tok) => {
+    if (tok.startsWith("#")) {
+      const tagQ = tok.slice(1);
+      return tagQ ? tagsFolded.some((tg) => tg.includes(tagQ)) : tagsFolded.length > 0;
+    }
+    if (haystack.includes(tok)) return true;
+    if (tok.includes(",") && haystack.includes(tok.replace(",", "."))) return true;
+    return tagsFolded.some((tg) => tg.includes(tok));
+  });
+}
+
+function sortTransactionList(list, sort = "date_desc") {
+  const pool = [...list];
+  if (sort === "date_asc") {
+    pool.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  } else if (sort === "amount_desc") {
+    pool.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+  } else if (sort === "amount_asc") {
+    pool.sort((a, b) => Math.abs(a.amount) - Math.abs(b.amount));
+  } else {
+    pool.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  }
+  return pool;
+}
+
+export function searchTransactionsWithFallback(
+  allTxs = [],
+  {
+    selectedAccount = "ALL",
+    selectedMonth = "ALL",
+    flowFilter = "ALL",
+    categoryFilter = "ALL",
+    searchQuery = "",
+    sort = "date_desc",
+  } = {}
+) {
+  const hasQuery = Boolean(normalizeSearchText(searchQuery));
+  const applyFilters = (txs, { useAccount, useMonth, useTabFilters }) => {
+    let res = txs;
+    if (useAccount && selectedAccount !== "ALL") {
+      res = res.filter((t) => t.account === selectedAccount);
+    }
+    if (useMonth && selectedMonth !== "ALL") {
+      res = res.filter((t) => t.month === selectedMonth);
+    }
+    if (useTabFilters) {
+      if (flowFilter === "exp") res = res.filter((t) => t.flow === "exp");
+      else if (flowFilter === "inc") res = res.filter((t) => t.flow === "inc");
+      else if (flowFilter === "other") res = res.filter((t) => t.category === DEFAULT_FALLBACK_EXPENSE);
+      if (categoryFilter !== "ALL") res = res.filter((t) => t.category === categoryFilter);
+    }
+    if (hasQuery) {
+      res = res.filter((t) => matchesTransactionSearch(t, searchQuery));
+    }
+    return sortTransactionList(res, sort);
+  };
+
+  const strictPool = applyFilters(allTxs, {
+    useAccount: true,
+    useMonth: true,
+    useTabFilters: true,
+  });
+
+  if (!hasQuery) {
+    return {
+      pool: strictPool,
+      displayPool: strictPool,
+      broadenedKind: null,
+      extraOtherMonths: 0,
+    };
+  }
+
+  const allMonthsSameFilters =
+    selectedMonth !== "ALL"
+      ? applyFilters(allTxs, { useAccount: true, useMonth: false, useTabFilters: true })
+      : strictPool;
+
+  if (strictPool.length > 0) {
+    return {
+      pool: strictPool,
+      displayPool: strictPool,
+      broadenedKind: null,
+      extraOtherMonths: Math.max(0, allMonthsSameFilters.length - strictPool.length),
+    };
+  }
+
+  if (selectedMonth !== "ALL" && allMonthsSameFilters.length > 0) {
+    return {
+      pool: strictPool,
+      displayPool: allMonthsSameFilters,
+      broadenedKind: "all_months",
+      extraOtherMonths: allMonthsSameFilters.length,
+    };
+  }
+
+  const allHistoryMatches = applyFilters(allTxs, {
+    useAccount: false,
+    useMonth: false,
+    useTabFilters: false,
+  });
+  if (allHistoryMatches.length > 0) {
+    return {
+      pool: strictPool,
+      displayPool: allHistoryMatches,
+      broadenedKind: "all_history",
+      extraOtherMonths: 0,
+    };
+  }
+
+  return {
+    pool: strictPool,
+    displayPool: strictPool,
+    broadenedKind: null,
+    extraOtherMonths: 0,
+  };
+}
+

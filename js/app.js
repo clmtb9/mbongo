@@ -50,10 +50,12 @@ import {
   hasModifiedDefaultCategories,
   isFixedCategory,
   isSavingsCategory,
+  matchesTransactionSearch,
   monthlySeries,
   renameCategory,
   resolveCategoryIconId,
   restoreDefaultCategories,
+  searchTransactionsWithFallback,
   setCategoryIcon,
   setMerchantAlias,
 } from "./engine.js";
@@ -499,41 +501,25 @@ async function deleteManagedAccount(accName, targetAcc) {
   return { ok: true, prevPrefs, prevSources };
 }
 
+function getTransactionSearchResult() {
+  return searchTransactionsWithFallback(state.dataset.txs, {
+    selectedAccount: state.selectedAccount,
+    selectedMonth: state.selectedMonth,
+    flowFilter: state.flowFilter,
+    categoryFilter: state.categoryFilter,
+    searchQuery: state.searchQuery,
+    sort: state.txSort || "date_desc",
+  });
+}
+
 function getFilteredTransactions(respectTabFilters = true) {
-  const base = getScopedTxs();
-  let pool = state.selectedMonth === "ALL"
-    ? [...base]
-    : base.filter((t) => t.month === state.selectedMonth);
-  if (respectTabFilters) {
-    if (state.flowFilter === "exp") pool = pool.filter((t) => t.flow === "exp");
-    else if (state.flowFilter === "inc") pool = pool.filter((t) => t.flow === "inc");
-    else if (state.flowFilter === "other") pool = pool.filter((t) => t.category === DEFAULT_FALLBACK_EXPENSE);
-    if (state.categoryFilter !== "ALL") pool = pool.filter((t) => t.category === state.categoryFilter);
-    const q = state.searchQuery.trim().toLowerCase();
-    if (q) {
-      const qTag = q.startsWith("#") ? q.slice(1) : q;
-      pool = pool.filter(
-        (t) =>
-          t.label.toLowerCase().includes(q) ||
-          (t.rawLabel && t.rawLabel.toLowerCase().includes(q)) ||
-          t.category.toLowerCase().includes(q) ||
-          t.date.includes(q) ||
-          t.amount.toFixed(2).includes(q) ||
-          (t.tags && t.tags.some((tg) => tg.toLowerCase().includes(qTag)))
-      );
-    }
-    const sort = state.txSort || "date_desc";
-    if (sort === "date_asc") {
-      pool.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-    } else if (sort === "amount_desc") {
-      pool.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
-    } else if (sort === "amount_asc") {
-      pool.sort((a, b) => Math.abs(a.amount) - Math.abs(b.amount));
-    } else {
-      pool.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
-    }
+  if (!respectTabFilters) {
+    const base = getScopedTxs();
+    return state.selectedMonth === "ALL"
+      ? [...base]
+      : base.filter((t) => t.month === state.selectedMonth);
   }
-  return pool;
+  return getTransactionSearchResult().pool;
 }
 
 function exportTransactionsCSV(pool) {
@@ -2509,20 +2495,136 @@ function renderOverview() {
   `;
 }
 
+function renderTransactionsResultsHtml(isPriv) {
+  const res = getTransactionSearchResult();
+  const displayPool = res.displayPool;
+  const visiblePool = displayPool.slice(0, 200);
+  const allVisibleSelected =
+    visiblePool.length > 0 && visiblePool.every((t) => state.batchSelected.has(t.id));
+  const hasQuery = Boolean(String(state.searchQuery || "").trim());
+  const matchingPending = hasQuery
+    ? (state.pendingTxs || []).filter((t) => matchesTransactionSearch(t, state.searchQuery))
+    : [];
+
+  const broadenedBannerHtml =
+    res.broadenedKind === "all_months"
+      ? `<div class="banner" style="gap:8px;flex-wrap:wrap;">
+          <small>Aucun résultat en <strong>${esc(fmtMonthLabel(state.selectedMonth))}</strong> · <strong>${
+          displayPool.length
+        }</strong> résultat${displayPool.length > 1 ? "s" : ""} sur les autres mois</small>
+          <button type="button" class="btn btn-secondary" id="btn-search-all-months" style="padding:4px 10px;font-size:0.78rem;flex-shrink:0;">Passer sur Tout</button>
+        </div>`
+      : res.broadenedKind === "all_history"
+      ? `<div class="banner" style="gap:8px;flex-wrap:wrap;">
+          <small>Aucun résultat avec les filtres actifs · <strong>${
+          displayPool.length
+        }</strong> résultat${displayPool.length > 1 ? "s" : ""} dans tout l'historique</small>
+          <button type="button" class="btn btn-secondary" id="btn-search-reset-filters" style="padding:4px 10px;font-size:0.78rem;flex-shrink:0;">Réinitialiser</button>
+        </div>`
+      : "";
+
+  const pendingMatchHtml =
+    matchingPending.length > 0
+      ? `<button type="button" class="banner warn-ring" id="btn-search-open-pending" style="cursor:pointer;text-align:left;width:100%;">
+          <small style="color:#f59e0b;font-weight:600;">${matchingPending.length} opération${
+          matchingPending.length > 1 ? "s" : ""
+        } en attente correspond${matchingPending.length > 1 ? "ent" : ""} à « ${esc(
+          state.searchQuery.trim()
+        )} » · Voir</small>
+          ${ICONS.chevron}
+        </button>`
+      : "";
+
+  return `
+    ${broadenedBannerHtml}
+    ${pendingMatchHtml}
+    ${
+      state.batchMode
+        ? `<div class="lr-batch-bar">
+            <strong class="tnum" style="font-size:0.88rem;">${state.batchSelected.size} sélectionnée${
+              state.batchSelected.size > 1 ? "s" : ""
+            }</strong>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-secondary" id="batch-select-all" style="padding:5px 10px;font-size:0.8rem;">${
+                allVisibleSelected ? "Aucun" : "Tout"
+              }</button>
+              <button type="button" class="btn btn-primary" id="batch-cat-btn" style="padding:5px 10px;font-size:0.8rem;">Catégorie</button>
+              <button type="button" class="btn btn-secondary" id="batch-tag-btn" style="padding:5px 10px;font-size:0.8rem;">Tag</button>
+              <button type="button" class="btn btn-ghost btn-icon" id="batch-cancel-btn" title="Quitter la sélection" style="width:30px;height:30px;">${ICONS.x}</button>
+            </div>
+          </div>`
+        : `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <small class="tnum">${displayPool.length} opération${displayPool.length > 1 ? "s" : ""}</small>
+              ${
+                res.extraOtherMonths > 0 && !res.broadenedKind
+                  ? `<button type="button" class="btn btn-ghost" id="btn-search-all-months" style="padding:2px 8px;font-size:0.76rem;">+${
+                      res.extraOtherMonths
+                    } sur d'autres mois</button>`
+                  : ""
+              }
+            </div>
+            ${displayPool.length ? `<small style="font-size:0.76rem;">Appui long : sélection multiple</small>` : ""}
+          </div>`
+    }
+
+    <div class="lr-list">
+      ${
+        displayPool.length === 0
+          ? `<div class="banner"><small>Aucune opération trouvée.</small></div>`
+          : visiblePool
+              .map((t) => {
+                const isSel = state.batchMode && state.batchSelected.has(t.id);
+                return `
+              <div class="item ${isSel ? "selected" : ""}" data-tx-id="${esc(t.id)}" data-tx-list-item="1">
+                <div class="item-left">
+                  ${
+                    state.batchMode
+                      ? `<input type="checkbox" ${isSel ? "checked" : ""} style="width:18px;height:18px;pointer-events:none;flex-shrink:0;" />`
+                      : renderTxIconHtml(t)
+                  }
+                  <div style="min-width:0;">
+                    <div class="item-title">${esc(t.label)}</div>
+                    <small>${esc(t.date.split("-").reverse().join("/"))} · ${
+                  t.internalTransfer
+                    ? `Virement interne${t.transferPeerAccount ? ` ↔ ${esc(t.transferPeerAccount)}` : ""}`
+                    : esc(t.category)
+                }${
+                  t.recurring ? " · Récurrent" : ""
+                }${t.isManual ? " · Manuel" : ""}${
+                  (state.dataset.allAccounts || []).length > 1 ? ` · ${esc(t.account)}` : ""
+                }</small>
+                  </div>
+                </div>
+                <div class="item-right">
+                  <div class="item-amount ${t.flow === "inc" ? "ok" : ""}">${esc(
+                  fmtAmount(t.amount, isPriv, t.flow === "inc")
+                )}</div>
+                </div>
+              </div>
+            `;
+              })
+              .join("")
+      }
+    </div>
+    ${
+      displayPool.length
+        ? `<button class="btn btn-secondary" id="btn-export-tx-csv" style="margin-top:4px;">Exporter cette sélection (.csv)</button>`
+        : ""
+    }
+  `;
+}
+
 function renderTransactions() {
   const isPriv = !!state.prefs.private;
   const scopedTxs = getScopedTxs();
-  const pool = getFilteredTransactions(true);
-  const visiblePool = pool.slice(0, 200);
-  const allVisibleSelected =
-    visiblePool.length > 0 && visiblePool.every((t) => state.batchSelected.has(t.id));
 
   return `
     ${renderPeriodBar()}
     ${renderAccountBar()}
     <section class="lr-section">
       <div style="display:grid;grid-template-columns:1fr;gap:8px;">
-        <input type="search" id="tx-search" placeholder="Rechercher (libellé, catégorie, montant, #tag…)" value="${esc(
+        <input type="search" id="tx-search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Rechercher (libellé, catégorie, montant, #tag…)" value="${esc(
           state.searchQuery
         )}" />
         <div style="display:grid;grid-template-columns:1fr auto;gap:8px;">
@@ -2562,71 +2664,9 @@ function renderTransactions() {
           : ""
       }
 
-      ${
-        state.batchMode
-          ? `<div class="lr-batch-bar">
-              <strong class="tnum" style="font-size:0.88rem;">${state.batchSelected.size} sélectionnée${
-                state.batchSelected.size > 1 ? "s" : ""
-              }</strong>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <button type="button" class="btn btn-secondary" id="batch-select-all" style="padding:5px 10px;font-size:0.8rem;">${
-                  allVisibleSelected ? "Aucun" : "Tout"
-                }</button>
-                <button type="button" class="btn btn-primary" id="batch-cat-btn" style="padding:5px 10px;font-size:0.8rem;">Catégorie</button>
-                <button type="button" class="btn btn-secondary" id="batch-tag-btn" style="padding:5px 10px;font-size:0.8rem;">Tag</button>
-                <button type="button" class="btn btn-ghost btn-icon" id="batch-cancel-btn" title="Quitter la sélection" style="width:30px;height:30px;">${ICONS.x}</button>
-              </div>
-            </div>`
-          : `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-              <small class="tnum">${pool.length} opération${pool.length > 1 ? "s" : ""}</small>
-              ${pool.length ? `<small style="font-size:0.76rem;">Appui long : sélection multiple</small>` : ""}
-            </div>`
-      }
-
-      <div class="lr-list">
-        ${
-          pool.length === 0
-            ? `<div class="banner"><small>Aucune opération trouvée.</small></div>`
-            : visiblePool
-                .map((t) => {
-                  const isSel = state.batchMode && state.batchSelected.has(t.id);
-                  return `
-                <div class="item ${isSel ? "selected" : ""}" data-tx-id="${esc(t.id)}" data-tx-list-item="1">
-                  <div class="item-left">
-                    ${
-                      state.batchMode
-                        ? `<input type="checkbox" ${isSel ? "checked" : ""} style="width:18px;height:18px;pointer-events:none;flex-shrink:0;" />`
-                        : renderTxIconHtml(t)
-                    }
-                    <div style="min-width:0;">
-                      <div class="item-title">${esc(t.label)}</div>
-                      <small>${esc(t.date.split("-").reverse().join("/"))} · ${
-                    t.internalTransfer
-                      ? `Virement interne${t.transferPeerAccount ? ` ↔ ${esc(t.transferPeerAccount)}` : ""}`
-                      : esc(t.category)
-                  }${
-                    t.recurring ? " · Récurrent" : ""
-                  }${t.isManual ? " · Manuel" : ""}${
-                    (state.dataset.allAccounts || []).length > 1 ? ` · ${esc(t.account)}` : ""
-                  }</small>
-                    </div>
-                  </div>
-                  <div class="item-right">
-                    <div class="item-amount ${t.flow === "inc" ? "ok" : ""}">${esc(
-                    fmtAmount(t.amount, isPriv, t.flow === "inc")
-                  )}</div>
-                  </div>
-                </div>
-              `;
-                })
-                .join("")
-        }
+      <div id="tx-results-wrap" style="display:flex;flex-direction:column;gap:10px;">
+        ${renderTransactionsResultsHtml(isPriv)}
       </div>
-      ${
-        pool.length
-          ? `<button class="btn btn-secondary" id="btn-export-tx-csv" style="margin-top:4px;">Exporter cette sélection (.csv)</button>`
-          : ""
-      }
     </section>
   `;
 }
@@ -3907,7 +3947,7 @@ function renderSettings() {
           : `<small style="text-align:center;display:block;">Pour installer : Chrome Android → menu ⋮ → « Ajouter à l'écran d'accueil » → « Installer » (iOS : Partager → Sur l'écran d'accueil)</small>`
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v47</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v48</small>
     </section>
   `;
 }
@@ -5165,129 +5205,164 @@ function bindViewEvents() {
     };
   });
 
-  const searchInput = document.getElementById("tx-search");
-  if (searchInput) {
-    searchInput.oninput = (e) => {
-      state.searchQuery = e.target.value;
-      const pos = e.target.selectionStart;
-      render();
-      const again = document.getElementById("tx-search");
-      if (again) {
-        again.focus();
-        again.setSelectionRange(pos, pos);
-      }
-    };
-  }
-
-  const batchSelectAllBtn = document.getElementById("batch-select-all");
-  if (batchSelectAllBtn) {
-    batchSelectAllBtn.onclick = () => {
-      const visible = getFilteredTransactions(true).slice(0, 200);
-      const allSel = visible.length > 0 && visible.every((t) => state.batchSelected.has(t.id));
-      if (allSel) state.batchSelected.clear();
-      else visible.forEach((t) => state.batchSelected.add(t.id));
-      render();
-    };
-  }
-  const batchCatBtn = document.getElementById("batch-cat-btn");
-  if (batchCatBtn) {
-    batchCatBtn.onclick = () => {
-      if (!state.batchSelected.size) {
-        toast("Sélectionnez au moins une opération");
-        return;
-      }
-      openBatchCatModal();
-    };
-  }
-  const batchTagBtn = document.getElementById("batch-tag-btn");
-  if (batchTagBtn) {
-    batchTagBtn.onclick = () => {
-      if (!state.batchSelected.size) {
-        toast("Sélectionnez au moins une opération");
-        return;
-      }
-      openBatchTagModal();
-    };
-  }
-  const batchCancelBtn = document.getElementById("batch-cancel-btn");
-  if (batchCancelBtn) {
-    batchCancelBtn.onclick = () => {
-      state.batchMode = false;
-      state.batchSelected.clear();
-      render();
-    };
-  }
-
-  document.querySelectorAll("[data-tx-id]").forEach((el) => {
-    const id = el.dataset.txId;
-    const isListItem = el.dataset.txListItem === "1";
-
-    if (isListItem) {
-      let pressTimer = null;
-      let startX = 0;
-      let startY = 0;
-      let longPressed = false;
-
-      const cancelPress = () => {
-        if (pressTimer) {
-          clearTimeout(pressTimer);
-          pressTimer = null;
-        }
-      };
-
-      el.onpointerdown = (e) => {
-        if (e.button && e.button !== 0) return;
-        longPressed = false;
-        startX = e.clientX;
-        startY = e.clientY;
-        cancelPress();
-        pressTimer = setTimeout(() => {
-          pressTimer = null;
-          longPressed = true;
-          state.batchMode = true;
-          state.batchSelected.add(id);
-          if (navigator.vibrate) navigator.vibrate(25);
-          render();
-        }, 450);
-      };
-
-      el.onpointermove = (e) => {
-        if (pressTimer && (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10)) {
-          cancelPress();
-        }
-      };
-      el.onpointerup = cancelPress;
-      el.onpointercancel = cancelPress;
-      el.oncontextmenu = (e) => {
-        e.preventDefault();
-        cancelPress();
-        state.batchMode = true;
-        state.batchSelected.add(id);
+  const bindTxResultsEvents = (root = document) => {
+    const btnSearchAllMonths = root.querySelector("#btn-search-all-months");
+    if (btnSearchAllMonths) {
+      btnSearchAllMonths.onclick = () => {
+        state.selectedMonth = "ALL";
+        state._userPickedAll = true;
         render();
       };
-
-      el.onclick = () => {
-        if (longPressed) {
-          longPressed = false;
-          return;
-        }
-        if (state.batchMode) {
-          if (state.batchSelected.has(id)) state.batchSelected.delete(id);
-          else state.batchSelected.add(id);
-          if (!state.batchSelected.size) state.batchMode = false;
-          render();
-          return;
-        }
-        const tx = state.dataset.txs.find((t) => t.id === id);
-        if (tx) openTxModal(tx);
-      };
-    } else {
-      el.onclick = () => {
-        const tx = state.dataset.txs.find((t) => t.id === id);
-        if (tx) openTxModal(tx);
+    }
+    const btnSearchReset = root.querySelector("#btn-search-reset-filters");
+    if (btnSearchReset) {
+      btnSearchReset.onclick = () => {
+        state.selectedMonth = "ALL";
+        state._userPickedAll = true;
+        state.selectedAccount = "ALL";
+        state.flowFilter = "ALL";
+        state.categoryFilter = "ALL";
+        render();
       };
     }
-  });
+    const btnSearchOpenPending = root.querySelector("#btn-search-open-pending");
+    if (btnSearchOpenPending) {
+      btnSearchOpenPending.onclick = () => openPendingModal();
+    }
+
+    const batchSelectAllBtn = root.querySelector("#batch-select-all");
+    if (batchSelectAllBtn) {
+      batchSelectAllBtn.onclick = () => {
+        const visible = getTransactionSearchResult().displayPool.slice(0, 200);
+        const allSel = visible.length > 0 && visible.every((t) => state.batchSelected.has(t.id));
+        if (allSel) state.batchSelected.clear();
+        else visible.forEach((t) => state.batchSelected.add(t.id));
+        render();
+      };
+    }
+    const batchCatBtn = root.querySelector("#batch-cat-btn");
+    if (batchCatBtn) {
+      batchCatBtn.onclick = () => {
+        if (!state.batchSelected.size) {
+          toast("Sélectionnez au moins une opération");
+          return;
+        }
+        openBatchCatModal();
+      };
+    }
+    const batchTagBtn = root.querySelector("#batch-tag-btn");
+    if (batchTagBtn) {
+      batchTagBtn.onclick = () => {
+        if (!state.batchSelected.size) {
+          toast("Sélectionnez au moins une opération");
+          return;
+        }
+        openBatchTagModal();
+      };
+    }
+    const batchCancelBtn = root.querySelector("#batch-cancel-btn");
+    if (batchCancelBtn) {
+      batchCancelBtn.onclick = () => {
+        state.batchMode = false;
+        state.batchSelected.clear();
+        render();
+      };
+    }
+
+    const btnExportCsv = root.querySelector("#btn-export-tx-csv");
+    if (btnExportCsv) {
+      btnExportCsv.onclick = () => exportTransactionsCSV(getTransactionSearchResult().displayPool);
+    }
+
+    root.querySelectorAll("[data-tx-id]").forEach((el) => {
+      const id = el.dataset.txId;
+      const isListItem = el.dataset.txListItem === "1";
+
+      if (isListItem) {
+        let pressTimer = null;
+        let startX = 0;
+        let startY = 0;
+        let longPressed = false;
+
+        const cancelPress = () => {
+          if (pressTimer) {
+            clearTimeout(pressTimer);
+            pressTimer = null;
+          }
+        };
+
+        el.onpointerdown = (e) => {
+          if (e.button && e.button !== 0) return;
+          longPressed = false;
+          startX = e.clientX;
+          startY = e.clientY;
+          cancelPress();
+          pressTimer = setTimeout(() => {
+            pressTimer = null;
+            longPressed = true;
+            state.batchMode = true;
+            state.batchSelected.add(id);
+            if (navigator.vibrate) navigator.vibrate(25);
+            render();
+          }, 450);
+        };
+
+        el.onpointermove = (e) => {
+          if (pressTimer && (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10)) {
+            cancelPress();
+          }
+        };
+        el.onpointerup = cancelPress;
+        el.onpointercancel = cancelPress;
+        el.oncontextmenu = (e) => {
+          e.preventDefault();
+          cancelPress();
+          state.batchMode = true;
+          state.batchSelected.add(id);
+          render();
+        };
+
+        el.onclick = () => {
+          if (longPressed) {
+            longPressed = false;
+            return;
+          }
+          if (state.batchMode) {
+            if (state.batchSelected.has(id)) state.batchSelected.delete(id);
+            else state.batchSelected.add(id);
+            if (!state.batchSelected.size) state.batchMode = false;
+            render();
+            return;
+          }
+          const tx = state.dataset.txs.find((t) => t.id === id);
+          if (tx) openTxModal(tx);
+        };
+      } else {
+        el.onclick = () => {
+          const tx = state.dataset.txs.find((t) => t.id === id);
+          if (tx) openTxModal(tx);
+        };
+      }
+    });
+  };
+
+  bindTxResultsEvents(document);
+
+  const searchInput = document.getElementById("tx-search");
+  if (searchInput) {
+    const updateSearchResults = (val) => {
+      state.searchQuery = val;
+      const wrap = document.getElementById("tx-results-wrap");
+      if (wrap) {
+        wrap.innerHTML = renderTransactionsResultsHtml(!!state.prefs.private);
+        bindTxResultsEvents(wrap);
+      } else {
+        render();
+      }
+    };
+    searchInput.oninput = (e) => updateSearchResults(e.target.value);
+    searchInput.onsearch = (e) => updateSearchResults(e.target.value);
+  }
 
   document.querySelectorAll("[data-monthly-chart-month]").forEach((el) => {
     el.onclick = () => {
@@ -5851,11 +5926,6 @@ function bindViewEvents() {
       savePrefs(state.prefs);
     };
   });
-
-  const btnExportCsv = document.getElementById("btn-export-tx-csv");
-  if (btnExportCsv) {
-    btnExportCsv.onclick = () => exportTransactionsCSV(getFilteredTransactions(true));
-  }
 
   const importAccSel = document.getElementById("import-account-select");
   if (importAccSel) {
