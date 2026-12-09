@@ -82,7 +82,295 @@ async function exportCurrentConfig() {
   a.download = `mbongo_sauvegarde_${new Date().toISOString().slice(0, 10)}.json`;
   a.click();
   URL.revokeObjectURL(a.href);
-  toast("Configuration exportée (.json)");
+  toast("Sauvegarde exportée (.json)");
+}
+
+function getFilteredTransactions(respectTabFilters = true) {
+  let pool = state.selectedMonth === "ALL"
+    ? state.dataset.txs
+    : state.dataset.txs.filter((t) => t.month === state.selectedMonth);
+  if (respectTabFilters) {
+    if (state.flowFilter === "exp") pool = pool.filter((t) => t.flow === "exp");
+    else if (state.flowFilter === "inc") pool = pool.filter((t) => t.flow === "inc");
+    else if (state.flowFilter === "other") pool = pool.filter((t) => t.category === DEFAULT_FALLBACK_EXPENSE);
+    if (state.categoryFilter !== "ALL") pool = pool.filter((t) => t.category === state.categoryFilter);
+    const q = state.searchQuery.trim().toLowerCase();
+    if (q) {
+      const qTag = q.startsWith("#") ? q.slice(1) : q;
+      pool = pool.filter(
+        (t) =>
+          t.label.toLowerCase().includes(q) ||
+          t.category.toLowerCase().includes(q) ||
+          t.date.includes(q) ||
+          t.amount.toFixed(2).includes(q) ||
+          (t.tags && t.tags.some((tg) => tg.toLowerCase().includes(qTag)))
+      );
+    }
+  }
+  return pool;
+}
+
+function exportTransactionsCSV(pool) {
+  if (!pool.length) {
+    toast("Aucune opération à exporter");
+    return;
+  }
+  const header = "Date;Libellé;Catégorie;Montant;Tags;Source";
+  const lines = pool.map(
+    (t) =>
+      `${t.date};"${t.label.replace(/"/g, '""')}";"${t.category.replace(/"/g, '""')}";${t.amount
+        .toFixed(2)
+        .replace(".", ",")};"${(t.tags || []).join(", ").replace(/"/g, '""')}";"${(t.sourceName || "").replace(/"/g, '""')}"`
+  );
+  const csv = "\uFEFF" + [header, ...lines].join("\r\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  const suffix = state.selectedMonth === "ALL" ? new Date().toISOString().slice(0, 10) : state.selectedMonth;
+  a.download = `mbongo_operations_${suffix}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast(`${pool.length} opération${pool.length > 1 ? "s" : ""} exportée${pool.length > 1 ? "s" : ""}`);
+}
+
+function exportSubscriptionsCSV() {
+  const subs = state.dataset.subscriptions || [];
+  if (!subs.length) {
+    toast("Aucun abonnement à exporter");
+    return;
+  }
+  const header = "Libellé;Catégorie;Cadence;Montant;Coût mensuel;Coût annuel;Statut;Prochaine échéance";
+  const lines = subs.map(
+    (s) =>
+      `"${s.label.replace(/"/g, '""')}";"${s.category.replace(/"/g, '""')}";"${s.cadence || "Mensuelle"}";${s.amount
+        .toFixed(2)
+        .replace(".", ",")};${(s.monthlyCost ?? s.amount).toFixed(2).replace(".", ",")};${(
+        s.annualCost ?? s.amount * 12
+      )
+        .toFixed(2)
+        .replace(".", ",")};"${s.active ? "Actif" : "Terminé"}";${s.active ? s.nextDate : ""}`
+  );
+  const csv = "\uFEFF" + [header, ...lines].join("\r\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `mbongo_abonnements_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast(`${subs.length} abonnement${subs.length > 1 ? "s" : ""} exporté${subs.length > 1 ? "s" : ""}`);
+}
+
+function exportSummaryPDF() {
+  if (!state.dataset.txs.length) {
+    toast("Aucune donnée à exporter");
+    return;
+  }
+  const isPriv = !!state.prefs.private;
+  const s = computeSummary(state.dataset.txs, state.selectedMonth, state.prefs);
+  const budgets = state.prefs.budgets || {};
+  const activeSubs = state.dataset.subscriptions.filter((x) => x.active);
+  const periodLabel = state.selectedMonth === "ALL" ? "Toutes les périodes" : fmtMonthLabel(state.selectedMonth);
+  const today = new Date().toLocaleDateString("fr-FR");
+
+  const html = `<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <title>Mbongo — Rapport ${esc(periodLabel)}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; color: #111113; margin: 24px; font-size: 13px; line-height: 1.45; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: #52525b; margin: 22px 0 8px; }
+    .meta { color: #71717a; font-size: 12px; margin-bottom: 18px; }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    .card { border: 1px solid #e4e4e7; border-radius: 10px; padding: 10px 12px; }
+    .card-lbl { font-size: 11px; color: #71717a; text-transform: uppercase; letter-spacing: 0.05em; }
+    .card-val { font-size: 17px; font-weight: 700; margin-top: 3px; font-variant-numeric: tabular-nums; }
+    .ok { color: #16a34a; }
+    .bad { color: #dc2626; }
+    table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+    th, td { padding: 7px 8px; border-bottom: 1px solid #e4e4e7; text-align: left; }
+    th { font-size: 11px; text-transform: uppercase; color: #71717a; letter-spacing: 0.04em; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    @media print { body { margin: 12mm; } }
+  </style>
+</head>
+<body>
+  <h1>Mbongo — Rapport de synthèse</h1>
+  <div class="meta">Période : ${esc(periodLabel)} · Généré le ${esc(today)}${isPriv ? " · Mode confidentiel" : ""}</div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="card-lbl">Reste à vivre</div>
+      <div class="card-val ${s.remainingToLive >= 0 ? "ok" : "bad"}">${esc(fmtAmount(s.remainingToLive, isPriv, true))}</div>
+    </div>
+    <div class="card">
+      <div class="card-lbl">Revenus</div>
+      <div class="card-val ok">${esc(fmtAmount(s.totalInc, isPriv))}</div>
+    </div>
+    <div class="card">
+      <div class="card-lbl">Dépenses</div>
+      <div class="card-val">${esc(fmtAmount(s.totalExp, isPriv))}</div>
+    </div>
+    <div class="card">
+      <div class="card-lbl">Solde${s.savingsRate !== null ? ` (${s.savingsRate.toFixed(0)} %)` : ""}</div>
+      <div class="card-val ${s.balance >= 0 ? "ok" : "bad"}">${esc(fmtAmount(s.balance, isPriv, true))}</div>
+    </div>
+  </div>
+
+  <h2>Répartition par catégorie</h2>
+  <table>
+    <thead>
+      <tr><th>Catégorie</th><th class="num">Part</th><th class="num">Montant</th><th class="num">Budget</th></tr>
+    </thead>
+    <tbody>
+      ${s.categories
+        .map((c) => {
+          const b = Number(budgets[c.name] || 0);
+          return `<tr>
+            <td>${esc(c.name)}</td>
+            <td class="num">${c.pct.toFixed(0)} %</td>
+            <td class="num">${esc(fmtAmount(c.total, isPriv))}</td>
+            <td class="num">${b > 0 ? esc(fmtAmount(b, isPriv)) : "—"}</td>
+          </tr>`;
+        })
+        .join("")}
+    </tbody>
+  </table>
+
+  ${
+    activeSubs.length
+      ? `<h2>Abonnements actifs (${activeSubs.length})</h2>
+        <table>
+          <thead>
+            <tr><th>Libellé</th><th>Catégorie</th><th>Cadence</th><th class="num">Montant</th><th class="num">Coût annuel</th></tr>
+          </thead>
+          <tbody>
+            ${activeSubs
+              .map(
+                (sub) => `<tr>
+                  <td>${esc(sub.label)}</td>
+                  <td>${esc(sub.category)}</td>
+                  <td>${esc(sub.cadence || "Mensuelle")}</td>
+                  <td class="num">${esc(fmtAmount(sub.amount, isPriv))}</td>
+                  <td class="num">${esc(fmtAmount(sub.annualCost ?? sub.amount * 12, isPriv))}</td>
+                </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>`
+      : ""
+  }
+</body>
+</html>`;
+
+  const iframe = document.createElement("iframe");
+  iframe.style.position = "fixed";
+  iframe.style.right = "0";
+  iframe.style.bottom = "0";
+  iframe.style.width = "0";
+  iframe.style.height = "0";
+  iframe.style.border = "0";
+  document.body.appendChild(iframe);
+  const doc = iframe.contentDocument || iframe.contentWindow.document;
+  doc.open();
+  doc.write(html);
+  doc.close();
+  setTimeout(() => {
+    try {
+      iframe.contentWindow.focus();
+      iframe.contentWindow.print();
+    } finally {
+      setTimeout(() => iframe.remove(), 1500);
+    }
+  }, 150);
+}
+
+function openExportModal() {
+  const periodLabel = state.selectedMonth === "ALL" ? "Tout" : fmtMonthLabel(state.selectedMonth);
+  const txPool = getFilteredTransactions(state.tab === "txs");
+  const subCount = state.dataset.subscriptions.length;
+  const srcCount = state.sources.length;
+
+  const modal = document.getElementById("modal-content");
+  modal.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div>
+        <h2>Exporter</h2>
+        <small>Période active : ${esc(periodLabel)}</small>
+      </div>
+      <button class="btn btn-ghost" id="export-modal-close" style="padding:4px 8px;">Fermer</button>
+    </div>
+
+    <div class="lr-list">
+      <button type="button" class="item" id="exp-opt-tx-csv" style="text-align:left;width:100%;">
+        <div class="item-left">
+          <span class="item-icon">${ICONS.list}</span>
+          <div style="min-width:0;">
+            <div class="item-title">Opérations (.csv)</div>
+            <small class="tnum">${txPool.length} opération${txPool.length > 1 ? "s" : ""} · ${
+              state.tab === "txs" ? "sélection actuelle" : esc(periodLabel)
+            }</small>
+          </div>
+        </div>
+        <small style="font-weight:600;">CSV</small>
+      </button>
+
+      <button type="button" class="item" id="exp-opt-pdf" style="text-align:left;width:100%;">
+        <div class="item-left">
+          <span class="item-icon">${ICONS.home}</span>
+          <div style="min-width:0;">
+            <div class="item-title">Rapport de synthèse (PDF)</div>
+            <small>KPIs, catégories, budgets et abonnements</small>
+          </div>
+        </div>
+        <small style="font-weight:600;">PDF</small>
+      </button>
+
+      <button type="button" class="item" id="exp-opt-subs-csv" style="text-align:left;width:100%;">
+        <div class="item-left">
+          <span class="item-icon">${ICONS.repeat}</span>
+          <div style="min-width:0;">
+            <div class="item-title">Abonnements (.csv)</div>
+            <small class="tnum">${subCount} abonnement${subCount > 1 ? "s" : ""} détecté${subCount > 1 ? "s" : ""}</small>
+          </div>
+        </div>
+        <small style="font-weight:600;">CSV</small>
+      </button>
+
+      <button type="button" class="item" id="exp-opt-json" style="text-align:left;width:100%;">
+        <div class="item-left">
+          <span class="item-icon">${ICONS.download}</span>
+          <div style="min-width:0;">
+            <div class="item-title">Sauvegarde complète (.json)</div>
+            <small class="tnum">${srcCount} CSV · catégories, règles et budgets</small>
+          </div>
+        </div>
+        <small style="font-weight:600;">JSON</small>
+      </button>
+    </div>
+  `;
+
+  openModal();
+
+  document.getElementById("export-modal-close").onclick = closeModal;
+  document.getElementById("exp-opt-tx-csv").onclick = () => {
+    closeModal();
+    exportTransactionsCSV(txPool);
+  };
+  document.getElementById("exp-opt-pdf").onclick = () => {
+    closeModal();
+    exportSummaryPDF();
+  };
+  document.getElementById("exp-opt-subs-csv").onclick = () => {
+    closeModal();
+    exportSubscriptionsCSV();
+  };
+  document.getElementById("exp-opt-json").onclick = () => {
+    closeModal();
+    exportCurrentConfig();
+  };
 }
 
 function updateInstallUI() {
@@ -1022,7 +1310,7 @@ function renderSettings() {
           : `<small style="text-align:center;display:block;">Pour installer : Chrome Android → menu ⋮ → « Ajouter à l'écran d'accueil » → « Installer » (iOS : Partager → Sur l'écran d'accueil)</small>`
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v31</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v32</small>
     </section>
   `;
 }
@@ -1672,40 +1960,7 @@ function bindViewEvents() {
 
   const btnExportCsv = document.getElementById("btn-export-tx-csv");
   if (btnExportCsv) {
-    btnExportCsv.onclick = () => {
-      let pool = state.selectedMonth === "ALL"
-        ? state.dataset.txs
-        : state.dataset.txs.filter((t) => t.month === state.selectedMonth);
-      if (state.flowFilter === "exp") pool = pool.filter((t) => t.flow === "exp");
-      else if (state.flowFilter === "inc") pool = pool.filter((t) => t.flow === "inc");
-      else if (state.flowFilter === "other") pool = pool.filter((t) => t.category === "Autre");
-      if (state.categoryFilter !== "ALL") pool = pool.filter((t) => t.category === state.categoryFilter);
-      const q = state.searchQuery.trim().toLowerCase();
-      if (q) {
-        const qTag = q.startsWith("#") ? q.slice(1) : q;
-        pool = pool.filter(
-          (t) =>
-            t.label.toLowerCase().includes(q) ||
-            t.category.toLowerCase().includes(q) ||
-            t.date.includes(q) ||
-            t.amount.toFixed(2).includes(q) ||
-            (t.tags && t.tags.some((tg) => tg.toLowerCase().includes(qTag)))
-        );
-      }
-      const header = "Date;Libellé;Catégorie;Montant;Tags;Source";
-      const lines = pool.map(
-        (t) =>
-          `${t.date};"${t.label.replace(/"/g, '""')}";"${t.category}";${t.amount.toFixed(2).replace(".", ",")};"${(t.tags || []).join(", ")}";"${t.sourceName}"`
-      );
-      const csv = "\uFEFF" + [header, ...lines].join("\r\n");
-      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = `mbongo_operations_${new Date().toISOString().slice(0, 10)}.csv`;
-      a.click();
-      URL.revokeObjectURL(a.href);
-      toast(`${pool.length} opérations exportées`);
-    };
+    btnExportCsv.onclick = () => exportTransactionsCSV(getFilteredTransactions(true));
   }
 
   const catsDetails = document.getElementById("cats-details");
@@ -1866,7 +2121,7 @@ function bindViewEvents() {
         }
         await Promise.all([
           fetch("./index.html", { cache: "reload" }).catch(() => {}),
-          fetch("./manifest.json?v=31", { cache: "reload" }).catch(() => {}),
+          fetch("./manifest.json?v=32", { cache: "reload" }).catch(() => {}),
           fetch("./sw.js", { cache: "reload" }).catch(() => {}),
           fetch("./css/laruche.css", { cache: "reload" }).catch(() => {}),
           fetch("./js/app.js", { cache: "reload" }).catch(() => {}),
@@ -1915,7 +2170,7 @@ async function init() {
   const btnExportHeader = document.getElementById("btn-export-header");
   if (btnExportHeader) {
     btnExportHeader.innerHTML = ICONS.download;
-    btnExportHeader.onclick = exportCurrentConfig;
+    btnExportHeader.onclick = openExportModal;
   }
   window.addEventListener("mbongo-install-ready", updateInstallUI);
   window.addEventListener("mbongo-install-done", () => {
