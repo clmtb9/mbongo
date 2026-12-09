@@ -429,6 +429,9 @@ const state = {
   batchMode: false,
   batchSelected: new Set(),
   subsSubTab: "list",
+  calMonth: null,
+  calSelectedDate: null,
+  catChartMonth: null,
   simInclHousing: false,
   simChecked: new Set(),
   catMgrFlow: "exp",
@@ -707,28 +710,40 @@ function renderCategoryEvolutionSVG(category, txs, isPriv) {
   const { series, avg } = categoryMonthlySeries(txs, category);
   if (!series.length) return "";
   const maxVal = Math.max(1, ...series.map((d) => d.total));
+  const activeMonth =
+    (state.catChartMonth && series.some((d) => d.month === state.catChartMonth) && state.catChartMonth) ||
+    (state.selectedMonth !== "ALL" && series.some((d) => d.month === state.selectedMonth) && state.selectedMonth) ||
+    series[series.length - 1].month;
+  const activePoint = series.find((d) => d.month === activeMonth) || series[series.length - 1];
+
   return `
     <div class="lr-card" style="padding:14px 16px;">
-      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:4px;flex-wrap:wrap;">
         <small style="font-weight:600;color:var(--text);">Évolution · ${esc(category)} (${series.length} mois)</small>
         <small class="tnum">Moy. ${esc(fmtAmount(avg, isPriv))}/mois</small>
       </div>
-      <div style="display:grid;grid-template-columns:repeat(${series.length},1fr);gap:8px;align-items:end;height:96px;">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:10px;">
+        <small style="font-size:0.78rem;">Cliquez sur un mois</small>
+        <span class="tnum" style="font-size:0.9rem;font-weight:700;color:var(--text);">${esc(
+          fmtMonthLabel(activePoint.month)
+        )} : ${esc(fmtAmount(activePoint.total, isPriv))}</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(${series.length},1fr);gap:6px;align-items:end;height:98px;">
         ${series
           .map((d) => {
             const h = d.total > 0 ? Math.max(4, Math.round((d.total / maxVal) * 68)) : 2;
-            const isSel = state.selectedMonth === d.month;
+            const isSel = activeMonth === d.month;
             return `
-              <div style="display:flex;flex-direction:column;align-items:center;gap:4px;height:100%;justify-content:flex-end;" title="${esc(
+              <button type="button" data-cat-chart-month="${esc(d.month)}" style="background:none;border:none;padding:0;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:4px;height:100%;justify-content:flex-end;font-family:inherit;" title="${esc(
                 fmtMonthLabel(d.month)
               )} : ${isPriv ? "•••" : fmtAmount(d.total)}">
-                <div style="width:16px;height:${h}px;background:${
+                <div style="width:18px;height:${h}px;background:${
                   isSel ? "var(--accent)" : d.total > 0 ? "var(--muted)" : "var(--line)"
-                };border-radius:5px;"></div>
-                <small style="font-size:0.72rem;${isSel ? "color:var(--text);font-weight:600;" : ""}">${esc(
+                };border-radius:5px;transition:background-color 0.12s ease;"></div>
+                <small style="font-size:0.72rem;${isSel ? "color:var(--text);font-weight:700;" : ""}">${esc(
                   fmtMonthLabel(d.month).split(" ")[0]
                 )}</small>
-              </div>
+              </button>
             `;
           })
           .join("")}
@@ -1127,60 +1142,118 @@ function renderSubscriptions() {
     : "";
 
   if (state.subsSubTab === "cal") {
-    const cal = computeUpcomingCalendar(state.dataset.txs, subs);
+    const cal = computeUpcomingCalendar(state.dataset.txs, subs, null, state.calMonth);
+    const [cy, cm] = cal.month.split("-").map(Number);
+    const fullMonths = [
+      "Janvier", "Février", "Mars", "Avril", "Mai", "Juin",
+      "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre",
+    ];
+    const monthTitle = `${fullMonths[cm - 1] || cm} ${cy}`;
+    const selectedDay =
+      state.calSelectedDate && state.calSelectedDate.startsWith(cal.month) ? state.calSelectedDate : null;
+    const shownItems = selectedDay ? (cal.itemsByDate.get(selectedDay) || []) : cal.allItems;
+
+    const leadingBlanks = Array.from({ length: cal.firstWeekday }, () => `<div></div>`).join("");
+    const dayCells = Array.from({ length: cal.daysInMonth }, (_, idx) => {
+      const dayNum = idx + 1;
+      const iso = `${cal.month}-${String(dayNum).padStart(2, "0")}`;
+      const dayItems = cal.itemsByDate.get(iso) || [];
+      const dayTotal = dayItems.reduce((acc, it) => acc + it.amount, 0);
+      const isToday = iso === cal.refDate;
+      const isActive = iso === selectedDay;
+      const hasDue = dayItems.length > 0;
+      const dots = dayItems
+        .slice(0, 3)
+        .map((it) => `<span class="lr-cal-dot ${it.paid ? "paid" : ""}"></span>`)
+        .join("");
+      return `
+        <button type="button" class="lr-cal-cell ${hasDue ? "has-due" : ""} ${isToday ? "today" : ""} ${
+          isActive ? "active" : ""
+        }" data-cal-day="${iso}" aria-label="${dayNum} ${esc(monthTitle)}${
+          hasDue ? `, ${dayItems.length} échéance(s)` : ""
+        }">
+          <span class="lr-cal-num">${dayNum}</span>
+          ${hasDue ? `<span class="lr-cal-dots">${dots}</span>` : ""}
+          ${hasDue && !isPriv ? `<span class="lr-cal-amt">${Math.round(dayTotal)}€</span>` : ""}
+        </button>
+      `;
+    }).join("");
+
     return `
       ${subTabsHtml}
       ${annualBanner}
       <section class="lr-section">
         <div class="lr-card-hero">
-          <h2>Reste à prélever · ${esc(fmtMonthLabel(cal.month))}</h2>
+          <h2>Reste à prélever · ${esc(monthTitle)}</h2>
           <div class="lr-hero-val">${esc(fmtAmount(cal.totalRemaining, isPriv))}</div>
-          <small class="tnum">${cal.countRemaining} échéance${cal.countRemaining > 1 ? "s" : ""} avant fin de mois · Déjà prélevé ${esc(
+          <small class="tnum">${cal.countRemaining} échéance${cal.countRemaining > 1 ? "s" : ""} à venir · Déjà prélevé ${esc(
       fmtAmount(cal.totalPaid, isPriv)
     )}</small>
         </div>
       </section>
 
-      ${
-        cal.weeks.length === 0
-          ? `<div class="banner"><small>Aucun prélèvement restant prévu avant la fin du mois (${esc(
-              fmtMonthLabel(cal.month)
-            )}).</small></div>`
-          : cal.weeks
-              .map(
-                (w) => `
-            <section class="lr-section">
-              <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
-                <h2>${esc(w.label)}</h2>
-                <small class="tnum" style="font-weight:600;color:var(--text);">${esc(fmtAmount(w.total, isPriv))}</small>
-              </div>
-              <div class="lr-list">
-                ${w.items
+      <section class="lr-section">
+        <div class="lr-card" style="padding:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px;">
+            <button type="button" class="btn btn-secondary btn-icon" data-cal-nav="-1" data-cal-cur="${cal.month}" aria-label="Mois précédent">‹</button>
+            <div style="text-align:center;">
+              <div style="font-weight:700;font-size:0.98rem;">${esc(monthTitle)}</div>
+              <small style="font-size:0.72rem;"><span class="ok">●</span> Prélevé &nbsp; <span class="warn">●</span> À venir</small>
+            </div>
+            <button type="button" class="btn btn-secondary btn-icon" data-cal-nav="1" data-cal-cur="${cal.month}" aria-label="Mois suivant">›</button>
+          </div>
+          <div class="lr-cal-head">
+            <span>Lun</span><span>Mar</span><span>Mer</span><span>Jeu</span><span>Ven</span><span>Sam</span><span>Dim</span>
+          </div>
+          <div class="lr-cal-grid">
+            ${leadingBlanks}
+            ${dayCells}
+          </div>
+        </div>
+      </section>
+
+      <section class="lr-section">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <h2>${
+            selectedDay
+              ? `Échéances du ${esc(selectedDay.split("-").reverse().join("/"))}`
+              : `Toutes les échéances · ${esc(monthTitle)}`
+          }</h2>
+          ${
+            selectedDay
+              ? `<button type="button" class="btn btn-ghost" id="cal-clear-day" style="padding:4px 8px;font-size:0.8rem;">Tout le mois</button>`
+              : ""
+          }
+        </div>
+        <div class="lr-list">
+          ${
+            shownItems.length === 0
+              ? `<div class="banner"><small>${
+                  selectedDay ? "Aucun prélèvement prévu ce jour." : "Aucun prélèvement prévu ce mois-ci."
+                }</small></div>`
+              : shownItems
                   .map(
                     (it) => `
                   <div class="item" data-sub-norm="${esc(it.norm)}">
                     <div class="item-left">
-                      <span class="item-icon">${ICONS.calendar}</span>
+                      <span class="item-icon ${it.paid ? "in" : ""}">${ICONS.calendar}</span>
                       <div style="min-width:0;">
                         <div class="item-title">${esc(it.label)}</div>
-                        <small class="tnum">${esc(it.date.split("-").reverse().join("/"))} · ${esc(it.category)} · ${esc(
-                      it.cadence || "Mensuelle"
-                    )}${it.overdue ? " · Attendu" : ""}</small>
+                        <small class="tnum">${esc(it.date.split("-").reverse().join("/"))} · ${esc(it.category)} · ${
+                      it.paid ? "Prélevé" : esc(it.cadence || "Mensuelle")
+                    }${!it.paid && it.overdue ? " · Attendu" : ""}</small>
                       </div>
                     </div>
                     <div class="item-right">
-                      <div class="item-amount">${esc(fmtAmount(-it.amount, isPriv))}</div>
+                      <div class="item-amount ${it.paid ? "ok" : ""}">${esc(fmtAmount(-it.amount, isPriv))}</div>
                     </div>
                   </div>
                 `
                   )
-                  .join("")}
-              </div>
-            </section>
-          `
-              )
-              .join("")
-      }
+                  .join("")
+          }
+        </div>
+      </section>
     `;
   }
 
@@ -1566,7 +1639,7 @@ function renderSettings() {
           : `<small style="text-align:center;display:block;">Pour installer : Chrome Android → menu ⋮ → « Ajouter à l'écran d'accueil » → « Installer » (iOS : Partager → Sur l'écran d'accueil)</small>`
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v33</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v34</small>
     </section>
   `;
 }
@@ -2544,12 +2617,46 @@ function bindViewEvents() {
     }
   });
 
+  document.querySelectorAll("[data-cat-chart-month]").forEach((el) => {
+    el.onclick = () => {
+      state.catChartMonth = el.dataset.catChartMonth;
+      render();
+    };
+  });
+
   document.querySelectorAll("[data-subs-tab]").forEach((el) => {
     el.onclick = () => {
       state.subsSubTab = el.dataset.subsTab;
       render();
     };
   });
+
+  document.querySelectorAll("[data-cal-nav]").forEach((el) => {
+    el.onclick = () => {
+      const delta = Number(el.dataset.calNav);
+      const [y, m] = el.dataset.calCur.split("-").map(Number);
+      const dt = new Date(y, m - 1 + delta, 1);
+      state.calMonth = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
+      state.calSelectedDate = null;
+      render();
+    };
+  });
+
+  document.querySelectorAll("[data-cal-day]").forEach((el) => {
+    el.onclick = () => {
+      const d = el.dataset.calDay;
+      state.calSelectedDate = state.calSelectedDate === d ? null : d;
+      render();
+    };
+  });
+
+  const calClearBtn = document.getElementById("cal-clear-day");
+  if (calClearBtn) {
+    calClearBtn.onclick = () => {
+      state.calSelectedDate = null;
+      render();
+    };
+  }
 
   const simHousing = document.getElementById("sim-incl-housing");
   if (simHousing) {
@@ -2862,7 +2969,7 @@ function bindViewEvents() {
         }
         await Promise.all([
           fetch("./index.html", { cache: "reload" }).catch(() => {}),
-          fetch("./manifest.json?v=33", { cache: "reload" }).catch(() => {}),
+          fetch("./manifest.json?v=34", { cache: "reload" }).catch(() => {}),
           fetch("./sw.js", { cache: "reload" }).catch(() => {}),
           fetch("./css/laruche.css", { cache: "reload" }).catch(() => {}),
           fetch("./js/app.js", { cache: "reload" }).catch(() => {}),

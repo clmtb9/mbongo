@@ -851,39 +851,47 @@ export function getUpcomingAnnualRenewals(subscriptions, txs = [], referenceDate
   return res.sort((a, b) => a.daysUntil - b.daysUntil);
 }
 
-export function computeUpcomingCalendar(txs, subscriptions, referenceDateISO = null) {
+export function computeUpcomingCalendar(txs, subscriptions, referenceDateISO = null, targetMonthOverride = null) {
   const refISO = resolveRefDateISO(txs, referenceDateISO);
-  const targetMonth = refISO.slice(0, 7);
+  const targetMonth = targetMonthOverride || refISO.slice(0, 7);
   const [y, m] = targetMonth.split("-").map(Number);
-  const lastDay = new Date(y, m, 0).getDate();
+  const daysInMonth = new Date(y, m, 0).getDate();
+  const firstWeekday = (new Date(y, m - 1, 1).getDay() + 6) % 7; // 0 = Lundi
   const monthStart = `${targetMonth}-01`;
-  const monthEnd = `${targetMonth}-${String(lastDay).padStart(2, "0")}`;
+  const monthEnd = `${targetMonth}-${String(daysInMonth).padStart(2, "0")}`;
 
-  const paidNorms = new Set(
-    txs.filter((t) => t.month === targetMonth && t.flow === "exp" && t.recurring).map((t) => t.norm)
-  );
+  const paidTxs = txs.filter((t) => t.month === targetMonth && t.flow === "exp" && t.recurring);
+  const paidNorms = new Set(paidTxs.map((t) => t.norm));
+
+  const paidItems = paidTxs.map((t) => ({
+    date: t.date,
+    norm: t.norm,
+    label: t.label,
+    category: t.category,
+    cadence: "Prélevé",
+    amount: Math.abs(t.amount),
+    paid: true,
+    overdue: false,
+  }));
 
   const upcomingItems = [];
-  let totalPaid = 0;
 
   for (const s of subscriptions) {
     if (!s.active) continue;
     const gap = Math.max(7, s.medianGap || 30);
-    if (paidNorms.has(s.norm)) {
-      totalPaid += s.amount;
-    }
 
-    // Projeter les dates d'échéance dans le mois en cours à partir de nextDate
+    // Projeter les dates d'échéance dans le mois ciblé à partir de nextDate
     let d = s.nextDate;
     let guard = 0;
-    while (d < monthStart && guard < 60) {
+    while (d < monthStart && guard < 120) {
       const dt = new Date(d + "T00:00:00");
       dt.setDate(dt.getDate() + gap);
       d = dt.toISOString().slice(0, 10);
       guard++;
     }
-    while (d <= monthEnd && guard < 120) {
-      if (d >= refISO || !paidNorms.has(s.norm)) {
+    while (d <= monthEnd && guard < 240) {
+      const alreadyPaidThisDate = paidItems.some((p) => p.norm === s.norm && p.date === d);
+      if (!alreadyPaidThisDate && (d >= refISO || !paidNorms.has(s.norm))) {
         upcomingItems.push({
           date: d,
           norm: s.norm,
@@ -891,6 +899,7 @@ export function computeUpcomingCalendar(txs, subscriptions, referenceDateISO = n
           category: s.category,
           cadence: s.cadence,
           amount: s.amount,
+          paid: false,
           overdue: d < refISO,
         });
       }
@@ -903,11 +912,21 @@ export function computeUpcomingCalendar(txs, subscriptions, referenceDateISO = n
 
   upcomingItems.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : b.amount - a.amount));
 
-  // Regrouper par semaine (Lundi → Dimanche)
+  const allItems = [...paidItems, ...upcomingItems].sort((a, b) =>
+    a.date < b.date ? -1 : a.date > b.date ? 1 : b.amount - a.amount
+  );
+
+  const itemsByDate = new Map();
+  for (const it of allItems) {
+    if (!itemsByDate.has(it.date)) itemsByDate.set(it.date, []);
+    itemsByDate.get(it.date).push(it);
+  }
+
+  // Regrouper les restants par semaine (Lundi → Dimanche)
   const weekMap = new Map();
   for (const item of upcomingItems) {
     const dt = new Date(item.date + "T00:00:00");
-    const dayOfWeek = (dt.getDay() + 6) % 7; // 0 = Lundi
+    const dayOfWeek = (dt.getDay() + 6) % 7;
     const mon = new Date(dt);
     mon.setDate(dt.getDate() - dayOfWeek);
     const sun = new Date(mon);
@@ -931,13 +950,18 @@ export function computeUpcomingCalendar(txs, subscriptions, referenceDateISO = n
 
   const weeks = Array.from(weekMap.values()).sort((a, b) => (a.startDate < b.startDate ? -1 : 1));
   const totalRemaining = upcomingItems.reduce((sum, x) => sum + x.amount, 0);
+  const totalPaid = paidItems.reduce((sum, x) => sum + x.amount, 0);
 
   return {
     month: targetMonth,
     refDate: refISO,
+    daysInMonth,
+    firstWeekday,
     totalRemaining,
     totalPaid,
     countRemaining: upcomingItems.length,
+    itemsByDate,
+    allItems,
     weeks,
   };
 }

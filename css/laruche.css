@@ -722,3 +722,91 @@ body.modal-open {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
 }
+
+/* Calendrier mensuel des prélèvements */
+.lr-cal-head {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+  text-align: center;
+  margin-bottom: 6px;
+}
+.lr-cal-head span {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.lr-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+}
+.lr-cal-cell {
+  min-height: 46px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  padding: 4px 2px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 3px;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+.lr-cal-cell:hover {
+  background: var(--card-hover);
+}
+.lr-cal-cell.has-due {
+  background: var(--bg);
+  border-color: var(--line);
+}
+.lr-cal-cell.today {
+  border-color: var(--muted);
+}
+.lr-cal-cell.active {
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-color: var(--accent);
+}
+.lr-cal-num {
+  font-size: 0.82rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+.lr-cal-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+.lr-cal-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #f59e0b;
+}
+.lr-cal-dot.paid {
+  background: var(--ok);
+}
+.lr-cal-cell.active .lr-cal-dot {
+  background: var(--accent-fg);
+}
+.lr-cal-amt {
+  font-size: 0.64rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  line-height: 1;
+}
+.lr-cal-cell.active .lr-cal-amt {
+  color: var(--accent-fg);
+  opacity: 0.85;
+}
