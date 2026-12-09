@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  applyMixedCsvApiCutoff,
   buildApiSourceRecord,
   buildDefaultApiAccountName,
   computeSyncDateFrom,
@@ -221,4 +222,132 @@ test("buildApiSourceRecord respects disambiguate option vs explicit customAccoun
 
   const custom = buildApiSourceRecord(existing, syncRes, "N26 Épargne", { disambiguate: true });
   assert.equal(custom.account, "N26 Épargne");
+});
+
+test("applyMixedCsvApiCutoff keeps distinct accounts intact and detects internal transfer across CSV and API", () => {
+  const ceCsv = {
+    id: "csv-ce",
+    kind: "csv",
+    name: "caisse_epargne.csv",
+    account: "Caisse d'Epargne",
+    rows: [
+      { date: "2026-12-01", label: "Virement vers N26", amount: -250, ref: "" },
+      { date: "2026-12-03", label: "Courses Intermarche", amount: -62.4, ref: "" },
+    ],
+  };
+  const n26Api = {
+    id: "api:n26-1",
+    kind: "api",
+    stableId: "n26-1",
+    name: "N26 Standard",
+    account: "N26 Principal",
+    rows: [
+      { date: "2026-12-02", label: "Virement recu", amount: 250, ref: "api-1" },
+      { date: "2026-12-04", label: "Amazon", amount: -19.99, ref: "api-2" },
+    ],
+    pendingRows: [],
+  };
+
+  const res = applyMixedCsvApiCutoff([ceCsv, n26Api]);
+  assert.equal(res.accountsWithRelay.length, 0);
+  assert.equal(res.reportBySourceId.size, 0);
+  assert.equal(res.sources[0].rows.length, 2);
+
+  const ds = buildDataset(res.sources, {});
+  assert.equal(ds.txs.length, 4);
+  const transfers = ds.txs.filter((t) => t.internalTransfer);
+  assert.equal(transfers.length, 2, "Should detect internal transfer between CSV and API accounts");
+});
+
+test("applyMixedCsvApiCutoff relays CSV->API on folded matching account with ±2d boundary and without mutation", () => {
+  const originalCsvRows = [
+    { date: "2026-08-15", label: "Ancien achat", amount: -40, ref: "" },
+    // Boundary window [2026-09-08, 2026-09-10): two identical -5.50 expenses, only one settles on 2026-09-10 in API
+    { date: "2026-09-09", label: "CB BOULANGERIE", amount: -5.5, ref: "" },
+    { date: "2026-09-09", label: "CB CAFE", amount: -5.5, ref: "" },
+    // Non-matching amount in boundary window stays kept
+    { date: "2026-09-08", label: "PHARMACIE", amount: -14.2, ref: "" },
+    // >= cutoffDate (2026-09-10): dropped even with totally different label/ref
+    { date: "2026-09-10", label: "CARTE 09/09 UBER", amount: -22.0, ref: "" },
+    { date: "2026-09-12", label: "PRLV FREE", amount: -19.99, ref: "" },
+  ];
+  const csvN26 = {
+    id: "csv-n26",
+    kind: "csv",
+    name: "n26_epargne.csv",
+    account: "N26 Epargne", // no accent
+    rows: originalCsvRows,
+  };
+  const manualN26 = {
+    id: "manual-entries",
+    kind: "csv",
+    isManual: true,
+    name: "Saisie manuelle",
+    account: "N26 Épargne",
+    rows: [{ date: "2026-09-15", label: "Cash remis", amount: 50, ref: "man-1" }],
+  };
+  const apiN26 = {
+    id: "api:n26-ep",
+    kind: "api",
+    stableId: "n26-ep",
+    name: "N26 Spaces",
+    account: "  n26   Épargne ", // different case, accent & whitespace
+    rows: [
+      { date: "2026-09-10", label: "Boulangerie Du Coin", amount: -5.5, ref: "eb-1" },
+      { date: "2026-09-10", label: "Uber Trip", amount: -22.0, ref: "eb-2" },
+      { date: "2026-09-12", label: "Free Mobile", amount: -19.99, ref: "eb-3" },
+    ],
+    pendingRows: [],
+  };
+  const emptyApiSameAcc = {
+    id: "api:n26-empty",
+    kind: "api",
+    stableId: "n26-empty",
+    name: "N26 Empty",
+    account: "Compte Autre",
+    rows: [],
+    pendingRows: [],
+  };
+  const csvOtherAcc = {
+    id: "csv-autre",
+    kind: "csv",
+    name: "autre.csv",
+    account: "Compte Autre",
+    rows: [{ date: "2026-10-01", label: "Loyer", amount: -700, ref: "" }],
+  };
+
+  const res = applyMixedCsvApiCutoff([csvN26, manualN26, apiN26, emptyApiSameAcc, csvOtherAcc]);
+
+  // Original CSV rows array must remain unmutated
+  assert.equal(csvN26.rows.length, 6);
+
+  const filteredCsvN26 = res.sources.find((s) => s.id === "csv-n26");
+  assert.deepEqual(
+    filteredCsvN26.rows.map((r) => [r.date, r.label]),
+    [
+      ["2026-08-15", "Ancien achat"],
+      ["2026-09-09", "CB CAFE"],
+      ["2026-09-08", "PHARMACIE"],
+    ]
+  );
+
+  // Manual source untouched even on same account and after cutoff
+  const keptManual = res.sources.find((s) => s.id === "manual-entries");
+  assert.equal(keptManual.rows.length, 1);
+
+  // Empty API source (0 rows) must NOT drop CSV rows for Compte Autre
+  const keptOther = res.sources.find((s) => s.id === "csv-autre");
+  assert.equal(keptOther.rows.length, 1);
+
+  const report = res.reportBySourceId.get("csv-n26");
+  assert.deepEqual(report, {
+    account: "  n26   Épargne ",
+    cutoffDate: "2026-09-10",
+    droppedAfterCutoff: 2,
+    droppedBoundary: 1,
+    totalDropped: 3,
+    remainingRows: 3,
+  });
+  assert.equal(res.accountsWithRelay.length, 1);
+  assert.equal(res.accountsWithRelay[0].totalDropped, 3);
 });

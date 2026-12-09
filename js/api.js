@@ -409,3 +409,173 @@ export function buildApiSourceRecord(
     pendingRows: reconciledPending,
   };
 }
+
+function foldAccountKey(name) {
+  return String(name || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function shiftIsoDate(isoDate, deltaDays) {
+  const dt = new Date(`${isoDate}T00:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return dt.toISOString().slice(0, 10);
+}
+
+function isoDateMs(isoDate) {
+  return Date.parse(`${isoDate}T00:00:00Z`);
+}
+
+export function applyMixedCsvApiCutoff(sources = []) {
+  const list = Array.isArray(sources) ? sources : [];
+  const reportBySourceId = new Map();
+  const apiRelayByAccount = new Map();
+
+  for (const src of list) {
+    if (!src || src.kind !== "api" || src.isManual) continue;
+    for (const r of src.rows || []) {
+      if (!r?.date || !/^\d{4}-\d{2}-\d{2}$/.test(r.date)) continue;
+      if (!Number.isFinite(Number(r.amount))) continue;
+      const accName = r.account || src.account || "Compte principal";
+      const accKey = foldAccountKey(accName);
+      if (!accKey) continue;
+      const prev = apiRelayByAccount.get(accKey);
+      if (!prev) {
+        apiRelayByAccount.set(accKey, {
+          accountName: accName,
+          cutoffDate: r.date,
+          boundaryStartDate: shiftIsoDate(r.date, -2),
+          boundaryEndDate: shiftIsoDate(r.date, 2),
+          apiBoundaryPool: [],
+        });
+      } else if (r.date < prev.cutoffDate) {
+        prev.cutoffDate = r.date;
+        prev.boundaryStartDate = shiftIsoDate(r.date, -2);
+        prev.boundaryEndDate = shiftIsoDate(r.date, 2);
+      }
+    }
+  }
+
+  if (apiRelayByAccount.size > 0) {
+    for (const src of list) {
+      if (!src || src.kind !== "api" || src.isManual) continue;
+      for (const r of src.rows || []) {
+        if (!r?.date || !/^\d{4}-\d{2}-\d{2}$/.test(r.date)) continue;
+        const amt = Number(r.amount);
+        if (!Number.isFinite(amt)) continue;
+        const accKey = foldAccountKey(r.account || src.account || "Compte principal");
+        const relay = apiRelayByAccount.get(accKey);
+        if (!relay) continue;
+        if (r.date >= relay.cutoffDate && r.date <= relay.boundaryEndDate) {
+          relay.apiBoundaryPool.push({
+            date: r.date,
+            ms: isoDateMs(r.date),
+            amount: amt,
+            used: false,
+          });
+        }
+      }
+    }
+  }
+
+  const accountAgg = new Map();
+  const effectiveSources = [];
+
+  for (const src of list) {
+    if (!src || src.kind === "api" || src.isManual || apiRelayByAccount.size === 0) {
+      effectiveSources.push(src);
+      continue;
+    }
+
+    let droppedAfterCutoff = 0;
+    let droppedBoundary = 0;
+    const perAccountCounts = new Map();
+    const keptRows = [];
+
+    for (const r of src.rows || []) {
+      const rowAcc = r?.account || src.account || "Compte principal";
+      const accKey = foldAccountKey(rowAcc);
+      const relay = apiRelayByAccount.get(accKey);
+      if (!relay || !r?.date || !/^\d{4}-\d{2}-\d{2}$/.test(r.date)) {
+        keptRows.push(r);
+        continue;
+      }
+
+      if (r.date >= relay.cutoffDate) {
+        droppedAfterCutoff++;
+        const cur = perAccountCounts.get(accKey) || { relay, after: 0, boundary: 0 };
+        cur.after++;
+        perAccountCounts.set(accKey, cur);
+        continue;
+      }
+
+      if (r.date >= relay.boundaryStartDate) {
+        const csvMs = isoDateMs(r.date);
+        const csvAmt = Number(r.amount);
+        let bestIdx = -1;
+        let bestGap = Infinity;
+        for (let i = 0; i < relay.apiBoundaryPool.length; i++) {
+          const cand = relay.apiBoundaryPool[i];
+          if (cand.used) continue;
+          if (!Number.isFinite(csvAmt) || Math.abs(cand.amount - csvAmt) > 0.005) continue;
+          const gapDays = Math.round((cand.ms - csvMs) / 86400000);
+          if (gapDays > 0 && gapDays <= 2 && gapDays < bestGap) {
+            bestGap = gapDays;
+            bestIdx = i;
+          }
+        }
+        if (bestIdx !== -1) {
+          relay.apiBoundaryPool[bestIdx].used = true;
+          droppedBoundary++;
+          const cur = perAccountCounts.get(accKey) || { relay, after: 0, boundary: 0 };
+          cur.boundary++;
+          perAccountCounts.set(accKey, cur);
+          continue;
+        }
+      }
+
+      keptRows.push(r);
+    }
+
+    const totalDropped = droppedAfterCutoff + droppedBoundary;
+    if (totalDropped > 0) {
+      let primary = null;
+      for (const [accKey, info] of perAccountCounts.entries()) {
+        if (!primary || info.after + info.boundary > primary.after + primary.boundary) {
+          primary = info;
+        }
+        const prevAgg = accountAgg.get(accKey) || {
+          account: info.relay.accountName,
+          cutoffDate: info.relay.cutoffDate,
+          droppedAfterCutoff: 0,
+          droppedBoundary: 0,
+          totalDropped: 0,
+        };
+        prevAgg.droppedAfterCutoff += info.after;
+        prevAgg.droppedBoundary += info.boundary;
+        prevAgg.totalDropped += info.after + info.boundary;
+        accountAgg.set(accKey, prevAgg);
+      }
+      reportBySourceId.set(src.id, {
+        account: primary ? primary.relay.accountName : src.account || "Compte principal",
+        cutoffDate: primary ? primary.relay.cutoffDate : "",
+        droppedAfterCutoff,
+        droppedBoundary,
+        totalDropped,
+        remainingRows: keptRows.length,
+      });
+      effectiveSources.push({ ...src, rows: keptRows });
+    } else {
+      effectiveSources.push(src);
+    }
+  }
+
+  return {
+    sources: effectiveSources,
+    reportBySourceId,
+    accountsWithRelay: Array.from(accountAgg.values()),
+  };
+}

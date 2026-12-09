@@ -10,6 +10,7 @@ import {
 } from "./store.js";
 import { hashBuffer, parseBankCSV } from "./csv.js";
 import {
+  applyMixedCsvApiCutoff,
   buildApiSourceRecord,
   buildDefaultApiAccountName,
   computeSyncDateFrom,
@@ -112,7 +113,9 @@ async function exportCurrentConfig() {
 }
 
 function getDataMode() {
-  return state.prefs.dataMode === "api" ? "api" : "csv";
+  if (state.prefs.dataMode === "api") return "api";
+  if (state.prefs.dataMode === "mixed") return "mixed";
+  return "csv";
 }
 
 function getApiConfig() {
@@ -124,6 +127,27 @@ function getApiConfig() {
     accountNames: cfg.accountNames || {},
     ignoredAccounts: Array.isArray(cfg.ignoredAccounts) ? cfg.ignoredAccounts : [],
   };
+}
+
+function getIgnoredCsvSources() {
+  return Array.isArray(state.prefs.ignoredCsvSources) ? state.prefs.ignoredCsvSources : [];
+}
+
+function isCsvSourceIgnored(sourceId) {
+  return Boolean(sourceId && getIgnoredCsvSources().includes(sourceId));
+}
+
+function toggleCsvSourceIgnored(sourceId, displayName = "") {
+  if (!sourceId) return;
+  const prev = getIgnoredCsvSources();
+  const wasIgnored = prev.includes(sourceId);
+  state.prefs.ignoredCsvSources = wasIgnored
+    ? prev.filter((id) => id !== sourceId)
+    : [...prev, sourceId];
+  savePrefs(state.prefs);
+  rebuild();
+  const label = displayName ? ` (${displayName})` : "";
+  toast(wasIgnored ? `Fichier CSV réactivé${label}` : `Fichier CSV ignoré dans les calculs${label}`);
 }
 
 function isApiAccountIgnored(stableId) {
@@ -162,13 +186,18 @@ function isApiConfigured() {
 
 function getActiveSources() {
   const mode = getDataMode();
-  if (mode !== "api") {
-    return state.sources.filter((s) => s.kind !== "api");
+  const ignoredApi = new Set(getApiConfig().ignoredAccounts);
+  const ignoredCsv = new Set(getIgnoredCsvSources());
+  const isActiveApi = (s) => s.kind === "api" && (s.isManual || !ignoredApi.has(s.stableId));
+  const isActiveCsv = (s) => s.kind !== "api" && (s.isManual || !ignoredCsv.has(s.id));
+
+  if (mode === "mixed") {
+    return state.sources.filter((s) => isActiveApi(s) || isActiveCsv(s));
   }
-  const ignored = new Set(getApiConfig().ignoredAccounts);
-  return state.sources.filter(
-    (s) => s.kind === "api" && (s.isManual || !ignored.has(s.stableId))
-  );
+  if (mode === "api") {
+    return state.sources.filter(isActiveApi);
+  }
+  return state.sources.filter(isActiveCsv);
 }
 
 function getManualSourceId() {
@@ -188,7 +217,7 @@ function getScopedPendingTxs() {
 }
 
 function setDataMode(mode) {
-  const next = mode === "api" ? "api" : "csv";
+  const next = mode === "api" ? "api" : mode === "mixed" ? "mixed" : "csv";
   if (getDataMode() === next) return;
   state.prefs.dataMode = next;
   savePrefs(state.prefs);
@@ -198,10 +227,16 @@ function setDataMode(mode) {
   state.batchMode = false;
   state.batchSelected.clear();
   rebuild();
-  if (next === "api" && isApiConfigured()) {
+  if ((next === "api" || next === "mixed") && isApiConfigured()) {
     refreshApiConnections(true);
   }
-  toast(next === "api" ? "Mode API activé" : "Mode CSV activé");
+  toast(
+    next === "mixed"
+      ? "Mode Mixte (CSV + API) activé"
+      : next === "api"
+      ? "Mode API activé"
+      : "Mode CSV activé"
+  );
 }
 
 function getAllKnownAccounts() {
@@ -535,7 +570,8 @@ function openExportModal() {
   const txPool = getFilteredTransactions(state.tab === "txs");
   const subCount = state.dataset.subscriptions.length;
   const srcCount = getActiveSources().length;
-  const modeLabel = getDataMode() === "api" ? "compte(s) API" : "CSV";
+  const exportMode = getDataMode();
+  const modeLabel = exportMode === "api" ? "compte(s) API" : exportMode === "mixed" ? "source(s) mixtes" : "CSV";
 
   const modal = document.getElementById("modal-content");
   modal.innerHTML = `
@@ -652,6 +688,8 @@ const state = {
   apiSyncProgress: "",
   _apiConfigOpen: false,
   _apiAwaitReturn: false,
+  mixedCsvReport: new Map(),
+  mixedRelaySummary: [],
 };
 
 function clonePrefs() {
@@ -1022,13 +1060,15 @@ function updateHeader() {
   dot.className = `lr-dot ${n > 0 ? "ok" : "bad"}`;
   if (mode === "api") {
     txt.textContent = n > 0 ? `API · ${n} compte${n > 1 ? "s" : ""}` : "API · non sync.";
+  } else if (mode === "mixed") {
+    txt.textContent = n > 0 ? `Mixte · ${n} source${n > 1 ? "s" : ""}` : "Mixte · vide";
   } else {
     txt.textContent = n > 0 ? `CSV · ${n} source${n > 1 ? "s" : ""}` : "Aucune donnée";
   }
 
   const syncBtn = document.getElementById("btn-sync-api");
   if (syncBtn) {
-    const showSync = mode === "api" && isApiConfigured();
+    const showSync = (mode === "api" || mode === "mixed") && isApiConfigured();
     syncBtn.hidden = !showSync;
     if (showSync) {
       syncBtn.innerHTML = ICONS.refresh;
@@ -1045,11 +1085,22 @@ function updateHeader() {
 }
 
 function rebuild() {
-  const activeSources = getActiveSources();
-  state.dataset = buildDataset(activeSources, state.prefs);
+  const rawActive = getActiveSources();
+  let effectiveSources = rawActive;
+  if (getDataMode() === "mixed") {
+    const mixed = applyMixedCsvApiCutoff(rawActive);
+    effectiveSources = mixed.sources;
+    state.mixedCsvReport = mixed.reportBySourceId;
+    state.mixedRelaySummary = mixed.accountsWithRelay;
+  } else {
+    state.mixedCsvReport = new Map();
+    state.mixedRelaySummary = [];
+  }
+
+  state.dataset = buildDataset(effectiveSources, state.prefs);
 
   const pendingList = [];
-  for (const src of activeSources) {
+  for (const src of effectiveSources) {
     if (!Array.isArray(src.pendingRows)) continue;
     const acc = src.account || "Compte bancaire";
     for (let i = 0; i < src.pendingRows.length; i++) {
@@ -1116,7 +1167,7 @@ async function refreshApiConnections(silent = false) {
     const res = await fetchConnections(getApiConfig());
     state.apiConnections = Array.isArray(res.connections) ? res.connections : [];
     state.apiConnLoading = false;
-    if (state.tab === "settings" || (getDataMode() === "api" && state.tab === "overview")) {
+    if (state.tab === "settings" || (getDataMode() !== "csv" && state.tab === "overview")) {
       render();
     }
     return state.apiConnections;
@@ -1551,7 +1602,7 @@ async function handleFiles(fileList) {
     rebuild();
     toast(
       getDataMode() === "api"
-        ? `${added} CSV importé${added > 1 ? "s" : ""} (visible en Mode CSV)`
+        ? `${added} CSV importé${added > 1 ? "s" : ""} (visible en Mode CSV ou Mixte)`
         : `${added} fichier${added > 1 ? "s" : ""} importé${added > 1 ? "s" : ""} (${importAcc})`
     );
   }
@@ -1773,14 +1824,14 @@ function renderCategoryEvolutionSVG(category, txs, isPriv) {
 function renderOverview() {
   const isPriv = !!state.prefs.private;
   if (!state.dataset.txs.length) {
-    if (getDataMode() === "api") {
+    const mode = getDataMode();
+    if (mode === "api" || mode === "mixed") {
       const configured = isApiConfigured();
       const conns = state.apiConnections || [];
       const hasConns = conns.length > 0;
-      return `
-        ${renderPendingBanner(isPriv)}
+      const apiCard = `
         <section class="lr-section">
-          <h2>Mode API · Connexion bancaire</h2>
+          <h2>${mode === "mixed" ? "Mode Mixte · Connexion API" : "Mode API · Connexion bancaire"}</h2>
           <div class="lr-card" style="display:flex;flex-direction:column;gap:12px;text-align:center;padding:24px 20px;">
             <div style="display:flex;justify-content:center;color:var(--muted);">${ICONS.bank}</div>
             <div style="font-weight:700;font-size:1rem;">
@@ -1813,10 +1864,33 @@ function renderOverview() {
                       state.apiSyncing ? "disabled" : ""
                     }>${state.apiSyncing ? "Synchronisation…" : "Synchroniser mes comptes"}</button>`
               }
-              <button type="button" class="btn btn-secondary" id="btn-empty-switch-csv">Basculer en mode CSV</button>
+              ${
+                mode === "api"
+                  ? `<button type="button" class="btn btn-secondary" id="btn-empty-switch-csv">Basculer en mode CSV</button>`
+                  : ""
+              }
             </div>
           </div>
         </section>
+      `;
+      if (mode === "api") {
+        return `
+          ${renderPendingBanner(isPriv)}
+          ${apiCard}
+        `;
+      }
+      return `
+        ${renderPendingBanner(isPriv)}
+        <section class="lr-section">
+          <h2>Mode Mixte · Importer un CSV</h2>
+          <div class="lr-dropzone" id="empty-dropzone" role="button" tabindex="0">
+            ${ICONS.upload}
+            <div style="font-weight:600;">Déposer ou choisir un CSV bancaire</div>
+            <small>100 % local sur votre appareil · Fusion automatique avec l'API</small>
+            <input type="file" accept="*/*" multiple id="empty-file-input" style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none;" />
+          </div>
+        </section>
+        ${apiCard}
       `;
     }
 
@@ -1891,9 +1965,9 @@ function renderOverview() {
   const unusual = detectUnusualExpenses(scopedTxs, state.selectedMonth, 2, state.prefs);
 
   const apiBalanceByAcc = new Map();
-  if (getDataMode() === "api") {
+  if (getDataMode() === "api" || getDataMode() === "mixed") {
     for (const src of getActiveSources()) {
-      if (src.balance && Number.isFinite(Number(src.balance.amount))) {
+      if (src.kind === "api" && src.balance && Number.isFinite(Number(src.balance.amount))) {
         apiBalanceByAcc.set(
           src.account,
           (apiBalanceByAcc.get(src.account) || 0) + Number(src.balance.amount)
@@ -2894,7 +2968,9 @@ function renderSettings() {
   const csvSources = state.sources.filter((s) => s.kind !== "api");
   const apiSources = state.sources.filter((s) => s.kind === "api");
   const ignoredSet = new Set(getApiConfig().ignoredAccounts || []);
+  const ignoredCsvSet = new Set(getIgnoredCsvSources());
   const activeApiCount = apiSources.filter((s) => s.isManual || !ignoredSet.has(s.stableId)).length;
+  const activeCsvCount = csvSources.filter((s) => s.isManual || !ignoredCsvSet.has(s.id)).length;
   const theme = state.prefs.theme || "auto";
   const expCats = getCategories("exp", state.prefs, false);
   const incCats = getCategories("inc", state.prefs, false);
@@ -2913,6 +2989,11 @@ function renderSettings() {
   const customRules = state.prefs.rules || {};
   const ruleCat = expCats.includes(state.ruleEditCat) ? state.ruleEditCat : (expCats[0] || "");
   const customKws = (ruleCat && customRules[ruleCat]) || [];
+  const fmtRelayDate = (iso) => {
+    if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso || "";
+    const [y, m, d] = iso.split("-");
+    return `${d}/${m}/${y}`;
+  };
 
   const csvBodyHtml = `
     <div class="opt">
@@ -2942,11 +3023,31 @@ function renderSettings() {
               .map((s) => {
                 const acc = s.account || (s.isManual ? "Espèces" : "Compte principal");
                 const accOpts = Array.from(new Set([...getAllKnownAccounts(), acc]));
+                const isIgnored = !s.isManual && ignoredCsvSet.has(s.id);
+                const relayReport =
+                  mode === "mixed" && !isIgnored ? state.mixedCsvReport.get(s.id) : null;
+                const relayInfoTxt =
+                  relayReport && relayReport.totalDropped > 0
+                    ? ` · Relais API dès le ${esc(fmtRelayDate(relayReport.cutoffDate))} (${relayReport.totalDropped} op. masquée${relayReport.totalDropped > 1 ? "s" : ""}${
+                        relayReport.droppedBoundary > 0
+                          ? ` dont ${relayReport.droppedBoundary} frontière`
+                          : ""
+                      })`
+                    : "";
                 return `
-              <div class="opt" style="flex-wrap:wrap;gap:8px;">
+              <div class="opt lr-api-acc-row ${isIgnored ? "is-ignored" : ""}" style="flex-wrap:wrap;gap:8px;">
                 <div style="min-width:0;flex:1;">
-                  <div class="item-title">${esc(s.name)}</div>
-                  <small class="tnum">${s.rows.length} opération${s.rows.length > 1 ? "s" : ""}</small>
+                  <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                    <div class="item-title">${esc(s.name)}</div>
+                    ${
+                      isIgnored
+                        ? `<span class="lr-badge" style="font-size:0.7rem;flex-shrink:0;">Ignoré</span>`
+                        : relayReport && relayReport.totalDropped > 0
+                        ? `<span class="lr-badge ok" style="font-size:0.7rem;flex-shrink:0;">Relais API</span>`
+                        : ""
+                    }
+                  </div>
+                  <small class="tnum">${s.rows.length} opération${s.rows.length > 1 ? "s" : ""}${relayInfoTxt}</small>
                 </div>
                 <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
                   ${
@@ -2955,7 +3056,14 @@ function renderSettings() {
                       : `<select data-source-account="${esc(s.id)}" aria-label="Compte pour ${esc(s.name)}" style="width:auto;padding:6px 28px 6px 10px;font-size:0.82rem;">
                           ${accOpts.map((a) => `<option value="${esc(a)}" ${a === acc ? "selected" : ""}>${esc(a)}</option>`).join("")}
                           <option value="__NEW__">+ Nouveau compte…</option>
-                        </select>`
+                        </select>
+                        <button type="button" class="lr-toggle ${isIgnored ? "" : "on"}" data-csv-toggle-src="${esc(
+                          s.id
+                        )}" data-csv-label="${esc(s.name)}" role="switch" aria-checked="${
+                          isIgnored ? "false" : "true"
+                        }" title="${
+                          isIgnored ? "Activer ce fichier CSV" : "Ignorer ce fichier CSV"
+                        }" aria-label="${isIgnored ? "Activer" : "Ignorer"} ${esc(s.name)}"></button>`
                   }
                   <button class="btn btn-ghost btn-icon" data-del-source="${esc(s.id)}" title="Supprimer">${ICONS.trash}</button>
                 </div>
@@ -2968,24 +3076,58 @@ function renderSettings() {
     }
   `;
 
+  const mixedBannerHtml =
+    mode === "mixed" && state.mixedRelaySummary.length > 0
+      ? `
+        <div class="banner" style="flex-direction:column;align-items:flex-start;gap:4px;margin-top:8px;">
+          <div style="font-weight:600;font-size:0.84rem;">Coupure automatique CSV → API active</div>
+          ${state.mixedRelaySummary
+            .map(
+              (r) =>
+                `<small class="tnum">${esc(r.account)} : API dès le ${esc(
+                  fmtRelayDate(r.cutoffDate)
+                )} · ${r.totalDropped} ligne${r.totalDropped > 1 ? "s" : ""} CSV masquée${
+                  r.totalDropped > 1 ? "s" : ""
+                }${
+                  r.droppedBoundary > 0 ? ` (dont ${r.droppedBoundary} frontière ±2 j)` : ""
+                }</small>`
+            )
+            .join("")}
+          <small>Vos fichiers CSV locaux restent intacts et réversibles à 100 %.</small>
+        </div>
+      `
+      : `<small>Utilisez CSV ou API séparément, ou combinez-les en mode Mixte avec relais automatique par date (catégories, règles et budgets partagés).</small>`;
+
   return `
     <section class="lr-section">
       <h2>Mode de données</h2>
       <div class="lr-mode-switch" role="group" aria-label="Source de données active">
         <button type="button" class="lr-mode-btn ${mode === "csv" ? "active" : ""}" data-set-mode="csv">
-          <span>Mode CSV</span>
-          <small>${csvSources.length} source${csvSources.length > 1 ? "s" : ""}</small>
+          <span>CSV</span>
+          <small>${activeCsvCount} source${activeCsvCount > 1 ? "s" : ""}</small>
         </button>
         <button type="button" class="lr-mode-btn ${mode === "api" ? "active" : ""}" data-set-mode="api">
-          <span>Mode API</span>
+          <span>API</span>
           <small>${activeApiCount} compte${activeApiCount > 1 ? "s" : ""}</small>
         </button>
+        <button type="button" class="lr-mode-btn ${mode === "mixed" ? "active" : ""}" data-set-mode="mixed">
+          <span>Mixte</span>
+          <small>${activeCsvCount + activeApiCount} actif${activeCsvCount + activeApiCount > 1 ? "s" : ""}</small>
+        </button>
       </div>
-      <small>Les deux modes restent séparés sans doublons et partagent vos catégories, règles et budgets.</small>
+      ${mixedBannerHtml}
     </section>
 
     ${
-      mode === "api"
+      mode === "mixed"
+        ? `
+      ${renderApiSettingsSection(apiSources, false)}
+      <section class="lr-section">
+        <h2>Relevés CSV (Mode Mixte)</h2>
+        ${csvBodyHtml}
+      </section>
+    `
+        : mode === "api"
         ? `
       ${renderApiSettingsSection(apiSources, false)}
       <section class="lr-section">
@@ -2993,7 +3135,7 @@ function renderSettings() {
         <details class="lr-card" id="csv-settings-details" style="padding:14px 16px;" ${state._csvSettingsOpen ? "open" : ""}>
           <summary style="cursor:pointer;font-weight:600;list-style:none;display:flex;justify-content:space-between;align-items:center;">
             <span>Gérer les fichiers CSV</span>
-            <small class="tnum">${csvSources.length} fichier${csvSources.length > 1 ? "s" : ""}</small>
+            <small class="tnum">${activeCsvCount} actif${activeCsvCount > 1 ? "s" : ""}</small>
           </summary>
           <div style="margin-top:12px;display:flex;flex-direction:column;gap:10px;">
             ${csvBodyHtml}
@@ -3230,7 +3372,7 @@ function renderSettings() {
           : `<small style="text-align:center;display:block;">Pour installer : Chrome Android → menu ⋮ → « Ajouter à l'écran d'accueil » → « Installer » (iOS : Partager → Sur l'écran d'accueil)</small>`
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v42</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v43</small>
     </section>
   `;
 }
@@ -4817,10 +4959,21 @@ function bindViewEvents() {
     };
   });
 
+  document.querySelectorAll("[data-csv-toggle-src]").forEach((btn) => {
+    btn.onclick = () => {
+      toggleCsvSourceIgnored(btn.dataset.csvToggleSrc, btn.dataset.csvLabel || "");
+    };
+  });
+
   document.querySelectorAll("[data-del-source]").forEach((el) => {
     el.onclick = async () => {
-      const src = state.sources.find((s) => s.id === el.dataset.delSource);
-      await deleteSource(el.dataset.delSource);
+      const delId = el.dataset.delSource;
+      const src = state.sources.find((s) => s.id === delId);
+      await deleteSource(delId);
+      if (isCsvSourceIgnored(delId)) {
+        state.prefs.ignoredCsvSources = getIgnoredCsvSources().filter((id) => id !== delId);
+        savePrefs(state.prefs);
+      }
       state.sources = await getAllSources();
       rebuild();
       toast(src?.kind === "api" ? "Compte local supprimé" : "Fichier supprimé");
@@ -5107,7 +5260,7 @@ function bindViewEvents() {
         }
         await Promise.all([
           fetch("./index.html", { cache: "reload" }).catch(() => {}),
-          fetch("./manifest.json?v=42", { cache: "reload" }).catch(() => {}),
+          fetch("./manifest.json?v=43", { cache: "reload" }).catch(() => {}),
           fetch("./sw.js", { cache: "reload" }).catch(() => {}),
           fetch("./css/laruche.css", { cache: "reload" }).catch(() => {}),
           fetch("./js/app.js", { cache: "reload" }).catch(() => {}),
@@ -5289,7 +5442,7 @@ async function init() {
   rebuild();
   updateInstallUI();
 
-  if (getDataMode() === "api" && isApiConfigured()) {
+  if (getDataMode() !== "csv" && isApiConfigured()) {
     refreshApiConnections(true);
   }
 }

@@ -960,7 +960,7 @@ body.modal-open {
 /* Switch global CSV / API, bandeau en attente & animation synchro */
 .lr-mode-switch {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 6px;
   padding: 4px;
   background: var(--bg);
