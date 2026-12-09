@@ -55,6 +55,8 @@ const ICONS = {
   chevron: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
   check: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
   download: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+  lock: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
+  backspace: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z"/><line x1="18" y1="9" x2="12" y2="15"/><line x1="12" y1="9" x2="18" y2="15"/></svg>',
 };
 
 function isStandalonePWA() {
@@ -446,7 +448,262 @@ function isModalOpen() {
   return !!document.getElementById("modal-backdrop")?.classList.contains("open");
 }
 
+let _pinKeyHandler = null;
+let _pinMode = null;
+
+function isPinEnabled() {
+  return !!(state.prefs.pinHash && state.prefs.pinSalt);
+}
+
+function isPinScreenOpen() {
+  const el = document.getElementById("pin-screen");
+  return !!(el && !el.hidden);
+}
+
+async function hashPin(pin, salt) {
+  const input = `${salt}:${pin}:mbongo-pin-v1`;
+  if (window.crypto && window.crypto.subtle) {
+    const bytes = new TextEncoder().encode(input);
+    const digest = await window.crypto.subtle.digest("SHA-256", bytes);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+function makePinSalt() {
+  const arr = new Uint8Array(12);
+  if (window.crypto && window.crypto.getRandomValues) {
+    window.crypto.getRandomValues(arr);
+  } else {
+    for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function closePinScreen() {
+  const el = document.getElementById("pin-screen");
+  if (el) {
+    el.hidden = true;
+    el.innerHTML = "";
+  }
+  if (_pinKeyHandler) {
+    window.removeEventListener("keydown", _pinKeyHandler);
+    _pinKeyHandler = null;
+  }
+  _pinMode = null;
+  if (!isModalOpen()) {
+    document.documentElement.classList.remove("modal-open");
+    document.body.classList.remove("modal-open");
+  }
+}
+
+function openPinScreen({ mode = "unlock", title, subtitle, onSuccess, onCancel } = {}) {
+  const el = document.getElementById("pin-screen");
+  if (!el) return;
+
+  _pinMode = mode;
+  let step = 1;
+  let firstPin = "";
+  let buffer = "";
+  let busy = false;
+  const cancellable = mode !== "unlock";
+
+  const getHeaderCopy = () => {
+    if (mode === "setup") {
+      return step === 1
+        ? { t: title || "Créer un code PIN", s: subtitle || "Choisissez 4 chiffres" }
+        : { t: "Confirmer le code PIN", s: "Saisissez à nouveau les 4 chiffres" };
+    }
+    if (mode === "verify") {
+      return { t: title || "Code PIN actuel", s: subtitle || "Confirmez votre identité" };
+    }
+    return { t: title || "Mbongo", s: subtitle || "Entrez votre code PIN" };
+  };
+
+  const renderPinUI = () => {
+    const copy = getHeaderCopy();
+    el.innerHTML = `
+      <div class="lr-pin-box">
+        <div class="lr-pin-header">
+          <span class="lr-logo" style="width:44px;height:44px;border-radius:14px;">${ICONS.lock}</span>
+          <div class="lr-pin-title">${esc(copy.t)}</div>
+          <small id="pin-sub">${esc(copy.s)}</small>
+        </div>
+
+        <div class="lr-pin-dots" id="pin-dots" aria-live="polite">
+          ${[0, 1, 2, 3]
+            .map((i) => `<span class="lr-pin-dot ${i < buffer.length ? "filled" : ""}"></span>`)
+            .join("")}
+        </div>
+
+        <div class="lr-pin-pad">
+          ${["1", "2", "3", "4", "5", "6", "7", "8", "9"]
+            .map((d) => `<button type="button" class="lr-pin-key" data-pin-digit="${d}">${d}</button>`)
+            .join("")}
+          ${
+            cancellable
+              ? `<button type="button" class="lr-pin-key ghost" id="pin-cancel">Annuler</button>`
+              : `<div></div>`
+          }
+          <button type="button" class="lr-pin-key" data-pin-digit="0">0</button>
+          <button type="button" class="lr-pin-key ghost" id="pin-back" aria-label="Effacer">${ICONS.backspace}</button>
+        </div>
+
+        ${
+          mode === "unlock"
+            ? `<button type="button" class="btn btn-ghost" id="pin-forgot" style="font-size:0.82rem;margin-top:4px;">Code oublié ?</button>`
+            : ""
+        }
+      </div>
+    `;
+
+    el.querySelectorAll("[data-pin-digit]").forEach((btn) => {
+      btn.onclick = () => pushDigit(btn.dataset.pinDigit);
+    });
+    const backBtn = document.getElementById("pin-back");
+    if (backBtn) backBtn.onclick = popDigit;
+    const cancelBtn = document.getElementById("pin-cancel");
+    if (cancelBtn) {
+      cancelBtn.onclick = () => {
+        closePinScreen();
+        if (onCancel) onCancel();
+      };
+    }
+    const forgotBtn = document.getElementById("pin-forgot");
+    if (forgotBtn) {
+      forgotBtn.onclick = async () => {
+        const ok = window.confirm(
+          "Réinitialiser le code PIN effacera toutes les données locales pour protéger votre confidentialité. Continuer ?"
+        );
+        if (!ok) return;
+        await clearAllSources();
+        state.sources = [];
+        delete state.prefs.pinHash;
+        delete state.prefs.pinSalt;
+        savePrefs(state.prefs);
+        closePinScreen();
+        rebuild();
+        toast("Application réinitialisée");
+      };
+    }
+  };
+
+  const updateDots = () => {
+    const dots = el.querySelectorAll(".lr-pin-dot");
+    dots.forEach((d, i) => d.classList.toggle("filled", i < buffer.length));
+  };
+
+  const triggerError = (errMsg) => {
+    busy = true;
+    const dotsWrap = document.getElementById("pin-dots");
+    const subEl = document.getElementById("pin-sub");
+    if (subEl && errMsg) {
+      subEl.textContent = errMsg;
+      subEl.classList.add("bad");
+    }
+    if (dotsWrap) {
+      dotsWrap.classList.add("error", "shake");
+    }
+    if (navigator.vibrate) navigator.vibrate([40, 40, 40]);
+    setTimeout(() => {
+      buffer = "";
+      busy = false;
+      if (dotsWrap) dotsWrap.classList.remove("error", "shake");
+      if (subEl) {
+        subEl.classList.remove("bad");
+        subEl.textContent = getHeaderCopy().s;
+      }
+      updateDots();
+    }, 480);
+  };
+
+  const handleComplete = async () => {
+    busy = true;
+    if (mode === "setup") {
+      if (step === 1) {
+        firstPin = buffer;
+        buffer = "";
+        step = 2;
+        busy = false;
+        renderPinUI();
+        return;
+      }
+      if (buffer !== firstPin) {
+        step = 1;
+        firstPin = "";
+        triggerError("Les codes ne correspondent pas");
+        setTimeout(() => renderPinUI(), 490);
+        return;
+      }
+      const salt = makePinSalt();
+      const hash = await hashPin(buffer, salt);
+      state.prefs.pinSalt = salt;
+      state.prefs.pinHash = hash;
+      savePrefs(state.prefs);
+      closePinScreen();
+      if (onSuccess) onSuccess();
+      return;
+    }
+
+    const expected = state.prefs.pinHash;
+    const salt = state.prefs.pinSalt || "";
+    const actual = await hashPin(buffer, salt);
+    if (actual === expected) {
+      closePinScreen();
+      if (onSuccess) onSuccess();
+    } else {
+      triggerError("Code PIN incorrect");
+    }
+  };
+
+  const pushDigit = (d) => {
+    if (busy || buffer.length >= 4) return;
+    buffer += d;
+    updateDots();
+    if (buffer.length === 4) {
+      setTimeout(handleComplete, 90);
+    }
+  };
+
+  const popDigit = () => {
+    if (busy || !buffer.length) return;
+    buffer = buffer.slice(0, -1);
+    updateDots();
+  };
+
+  if (_pinKeyHandler) window.removeEventListener("keydown", _pinKeyHandler);
+  _pinKeyHandler = (e) => {
+    if (el.hidden) return;
+    if (/^[0-9]$/.test(e.key)) {
+      e.preventDefault();
+      pushDigit(e.key);
+    } else if (e.key === "Backspace") {
+      e.preventDefault();
+      popDigit();
+    } else if (e.key === "Escape" && cancellable) {
+      e.preventDefault();
+      closePinScreen();
+      if (onCancel) onCancel();
+    }
+  };
+  window.addEventListener("keydown", _pinKeyHandler);
+
+  el.hidden = false;
+  document.documentElement.classList.add("modal-open");
+  document.body.classList.add("modal-open");
+  renderPinUI();
+  if (cancellable) ensureBackTrap();
+}
+
 function hasActiveMode() {
+  if (isPinScreenOpen() && _pinMode !== "unlock") return true;
   if (isModalOpen()) return true;
   if (state.batchMode) return true;
   if (state.tab === "txs" && (state.categoryFilter !== "ALL" || state.searchQuery || state.flowFilter !== "ALL")) {
@@ -1583,6 +1840,31 @@ function renderSettings() {
     </section>
 
     <section class="lr-section">
+      <h2>Sécurité (Code PIN)</h2>
+      ${
+        isPinEnabled()
+          ? `<div class="opt" style="flex-wrap:wrap;gap:8px;">
+              <div>
+                <div style="font-weight:600;">Code PIN activé</div>
+                <small>Verrouillage automatique à l'ouverture</small>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-secondary" id="btn-pin-lock" style="padding:6px 10px;font-size:0.82rem;">Verrouiller</button>
+                <button type="button" class="btn btn-secondary" id="btn-pin-change" style="padding:6px 10px;font-size:0.82rem;">Modifier</button>
+                <button type="button" class="btn btn-ghost" id="btn-pin-disable" style="padding:6px 10px;font-size:0.82rem;color:var(--bad);">Désactiver</button>
+              </div>
+            </div>`
+          : `<div class="opt">
+              <div>
+                <div style="font-weight:600;">Verrouillage par code PIN</div>
+                <small>Protège l'accès avec un code à 4 chiffres</small>
+              </div>
+              <button type="button" class="btn btn-primary" id="btn-pin-enable" style="flex-shrink:0;">Activer</button>
+            </div>`
+      }
+    </section>
+
+    <section class="lr-section">
       <h2>Catégories</h2>
       <details class="lr-card" id="cats-details" style="padding:14px 16px;" ${state._catsOpen ? "open" : ""}>
         <summary style="cursor:pointer;font-weight:600;list-style:none;display:flex;justify-content:space-between;align-items:center;">
@@ -1706,7 +1988,7 @@ function renderSettings() {
           : `<small style="text-align:center;display:block;">Pour installer : Chrome Android → menu ⋮ → « Ajouter à l'écran d'accueil » → « Installer » (iOS : Partager → Sur l'écran d'accueil)</small>`
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v36</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v37</small>
     </section>
   `;
 }
@@ -2899,6 +3181,60 @@ function bindViewEvents() {
     };
   }
 
+  const btnPinEnable = document.getElementById("btn-pin-enable");
+  if (btnPinEnable) {
+    btnPinEnable.onclick = () => {
+      openPinScreen({
+        mode: "setup",
+        onSuccess: () => {
+          render();
+          toast("Code PIN activé");
+        },
+      });
+    };
+  }
+  const btnPinLock = document.getElementById("btn-pin-lock");
+  if (btnPinLock) {
+    btnPinLock.onclick = () => openPinScreen({ mode: "unlock" });
+  }
+  const btnPinChange = document.getElementById("btn-pin-change");
+  if (btnPinChange) {
+    btnPinChange.onclick = () => {
+      openPinScreen({
+        mode: "verify",
+        title: "Code PIN actuel",
+        subtitle: "Saisissez votre code actuel pour le modifier",
+        onSuccess: () => {
+          openPinScreen({
+            mode: "setup",
+            title: "Nouveau code PIN",
+            onSuccess: () => {
+              render();
+              toast("Code PIN modifié");
+            },
+          });
+        },
+      });
+    };
+  }
+  const btnPinDisable = document.getElementById("btn-pin-disable");
+  if (btnPinDisable) {
+    btnPinDisable.onclick = () => {
+      openPinScreen({
+        mode: "verify",
+        title: "Désactiver le code PIN",
+        subtitle: "Confirmez votre code PIN actuel",
+        onSuccess: () => {
+          delete state.prefs.pinHash;
+          delete state.prefs.pinSalt;
+          savePrefs(state.prefs);
+          render();
+          toast("Code PIN désactivé");
+        },
+      });
+    };
+  }
+
   document.querySelectorAll("[data-budget-cat]").forEach((el) => {
     el.onchange = () => {
       state.prefs.budgets = state.prefs.budgets || {};
@@ -3072,7 +3408,7 @@ function bindViewEvents() {
         }
         await Promise.all([
           fetch("./index.html", { cache: "reload" }).catch(() => {}),
-          fetch("./manifest.json?v=36", { cache: "reload" }).catch(() => {}),
+          fetch("./manifest.json?v=37", { cache: "reload" }).catch(() => {}),
           fetch("./sw.js", { cache: "reload" }).catch(() => {}),
           fetch("./css/laruche.css", { cache: "reload" }).catch(() => {}),
           fetch("./js/app.js", { cache: "reload" }).catch(() => {}),
@@ -3114,6 +3450,13 @@ function render() {
 }
 
 function handleBackNavigation() {
+  if (isPinScreenOpen()) {
+    if (_pinMode !== "unlock") {
+      closePinScreen();
+      ensureBackTrap();
+    }
+    return;
+  }
   if (isModalOpen()) {
     closeModal();
     ensureBackTrap();
@@ -3153,6 +3496,19 @@ async function init() {
     window.history.replaceState(null, "", window.location.pathname);
   }
   applyThemeAttr();
+
+  if (isPinEnabled()) {
+    openPinScreen({ mode: "unlock" });
+  }
+
+  let hiddenAt = 0;
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      hiddenAt = Date.now();
+    } else if (isPinEnabled() && !isPinScreenOpen() && hiddenAt && Date.now() - hiddenAt > 60000) {
+      openPinScreen({ mode: "unlock" });
+    }
+  });
 
   const btnAddManual = document.getElementById("btn-add-manual");
   if (btnAddManual) {

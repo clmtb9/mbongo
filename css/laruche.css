@@ -830,3 +830,119 @@ body.modal-open {
   color: var(--accent-fg);
   opacity: 0.85;
 }
+
+/* Écran de verrouillage PIN (style Trade Republic / LaRuche) */
+.lr-pin-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: var(--bg);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: calc(24px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom));
+  user-select: none;
+  -webkit-user-select: none;
+}
+.lr-pin-screen[hidden] {
+  display: none;
+}
+.lr-pin-box {
+  width: 100%;
+  max-width: 300px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 22px;
+}
+.lr-pin-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+}
+.lr-pin-title {
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.lr-pin-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  height: 24px;
+}
+.lr-pin-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid var(--muted);
+  background: transparent;
+  transition: transform 0.12s ease, background-color 0.12s ease, border-color 0.12s ease;
+}
+.lr-pin-dot.filled {
+  background: var(--accent);
+  border-color: var(--accent);
+  transform: scale(1.1);
+}
+.lr-pin-dots.error .lr-pin-dot {
+  border-color: var(--bad);
+  background: var(--bad);
+}
+@keyframes lr-pin-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-10px); }
+  40% { transform: translateX(10px); }
+  60% { transform: translateX(-6px); }
+  80% { transform: translateX(6px); }
+}
+.lr-pin-dots.shake {
+  animation: lr-pin-shake 0.34s ease;
+}
+.lr-pin-pad {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  justify-items: center;
+}
+.lr-pin-key {
+  width: 68px;
+  height: 68px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 1.55rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.1s ease, transform 0.08s ease;
+}
+.lr-pin-key:hover {
+  background: var(--card-hover);
+}
+.lr-pin-key:active {
+  transform: scale(0.92);
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.lr-pin-key.ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.lr-pin-key.ghost:hover {
+  background: var(--card-hover);
+  color: var(--text);
+}
