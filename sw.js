@@ -1,4 +1,4 @@
-const CACHE_NAME = "mbongo-pwa-v39";
+const CACHE_NAME = "mbongo-pwa-v40";
 const ASSETS = [
   "./",
   "./index.html",
