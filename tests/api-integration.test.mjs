@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 
 import {
   buildApiSourceRecord,
+  buildDefaultApiAccountName,
   computeSyncDateFrom,
+  disambiguateApiSources,
+  extractAccountSuffix,
   mergeBookedRows,
   normalizeWorkerUrl,
   reconcilePendingRows,
@@ -149,4 +152,73 @@ test("syncAccountAllPages loops continuation_key and builds cumulative API sourc
   const csvDataset = buildDataset(csvSources, {});
   assert.equal(csvDataset.txs.length, 1);
   assert.equal(csvDataset.txs[0].label, "Salaire");
+});
+
+test("extractAccountSuffix and buildDefaultApiAccountName format bank/account labels", () => {
+  assert.equal(extractAccountSuffix("FR76 •••• 98a1", "stable-xyz"), "98A1");
+  assert.equal(extractAccountSuffix("", "hash-ab12"), "AB12");
+  assert.equal(extractAccountSuffix("FR", "x"), "");
+
+  assert.equal(
+    buildDefaultApiAccountName({ bankName: "N26", accountName: "N26 Standard" }),
+    "N26 Standard"
+  );
+  assert.equal(
+    buildDefaultApiAccountName({ bankName: "Caisse d'Epargne", accountName: "Compte de dépôt" }),
+    "Caisse d'Epargne · Compte de dépôt"
+  );
+  assert.equal(
+    buildDefaultApiAccountName(
+      { bankName: "N26", accountName: "N26 Standard", ibanMasked: "DE89 •••• 1234", stableId: "s1" },
+      { disambiguate: true }
+    ),
+    "N26 Standard · •••• 1234"
+  );
+});
+
+test("disambiguateApiSources splits colliding N26 accounts, falls back with #2, and preserves custom names", () => {
+  const sources = [
+    { id: "api:s1", kind: "api", stableId: "s1", bankName: "N26", name: "N26 Standard", account: "N26 Standard", ibanMasked: "DE89 •••• 1111" },
+    { id: "api:s2", kind: "api", stableId: "s2", bankName: "N26", name: "N26 Standard", account: "N26 Standard", ibanMasked: "DE89 •••• 2222" },
+    { id: "api:s3", kind: "api", stableId: "s3", bankName: "N26", name: "N26 Standard", account: "N26 Standard", ibanMasked: "DE89 •••• 2222" },
+    { id: "api:s4", kind: "api", stableId: "s4", bankName: "N26", name: "N26 Standard", account: "N26 Standard", ibanMasked: "DE89 •••• 4444" },
+    { id: "manual-entries-api", kind: "api", isManual: true, name: "Saisie manuelle", account: "Espèces" },
+  ];
+
+  // Explicit custom name on s4 stays untouched even if it matches raw name
+  const customNames = { s4: "N26 Standard" };
+  const changed = disambiguateApiSources(sources, customNames);
+  assert.equal(changed.length, 3);
+  assert.deepEqual(
+    changed.map((c) => [c.stableId, c.account]),
+    [
+      ["s1", "N26 Standard · •••• 1111"],
+      ["s2", "N26 Standard · •••• 2222"],
+      ["s3", "N26 Standard · •••• 2222 #2"],
+    ]
+  );
+
+  // Idempotent on second pass
+  const byId = new Map(changed.map((c) => [c.id, c]));
+  const afterSources = sources.map((s) => byId.get(s.id) || s);
+  assert.equal(disambiguateApiSources(afterSources, customNames).length, 0);
+});
+
+test("buildApiSourceRecord respects disambiguate option vs explicit customAccountName", () => {
+  const syncRes = {
+    connectionId: "c1",
+    bankName: "N26",
+    account: { uid: "u2", stableId: "st-2", name: "N26 Standard", ibanMasked: "DE89 •••• 5678", currency: "EUR" },
+    booked: [],
+    pending: [],
+    syncedAt: "2026-12-09T14:00:00Z",
+  };
+  const existing = { id: "api:st-2", kind: "api", stableId: "st-2", account: "N26 Standard", rows: [], pendingRows: [] };
+
+  const disambiguated = buildApiSourceRecord(existing, syncRes, "", { disambiguate: true });
+  assert.equal(disambiguated.account, "N26 Standard · •••• 5678");
+  assert.equal(disambiguated.name, "N26 Standard");
+
+  const custom = buildApiSourceRecord(existing, syncRes, "N26 Épargne", { disambiguate: true });
+  assert.equal(custom.account, "N26 Épargne");
 });

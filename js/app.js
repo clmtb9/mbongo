@@ -11,7 +11,9 @@ import {
 import { hashBuffer, parseBankCSV } from "./csv.js";
 import {
   buildApiSourceRecord,
+  buildDefaultApiAccountName,
   computeSyncDateFrom,
+  disambiguateApiSources,
   disconnectBank,
   fetchBanks,
   fetchConnections,
@@ -120,7 +122,37 @@ function getApiConfig() {
     token: cfg.token || "",
     lastSyncAt: cfg.lastSyncAt || null,
     accountNames: cfg.accountNames || {},
+    ignoredAccounts: Array.isArray(cfg.ignoredAccounts) ? cfg.ignoredAccounts : [],
   };
+}
+
+function isApiAccountIgnored(stableId) {
+  if (!stableId) return false;
+  return getApiConfig().ignoredAccounts.includes(stableId);
+}
+
+function toggleApiAccountIgnored(stableId, displayName = "", hasLocalSource = true) {
+  if (!stableId) return;
+  const cfg = getApiConfig();
+  const prev = cfg.ignoredAccounts || [];
+  const wasIgnored = prev.includes(stableId);
+  const next = wasIgnored ? prev.filter((id) => id !== stableId) : [...prev, stableId];
+  state.prefs.apiConfig = {
+    ...cfg,
+    ignoredAccounts: next,
+  };
+  savePrefs(state.prefs);
+  rebuild();
+  const label = displayName ? ` (${displayName})` : "";
+  if (wasIgnored) {
+    toast(
+      hasLocalSource
+        ? `Compte réactivé${label}`
+        : `Compte réactivé${label} · lancez « Synchroniser » pour importer ses opérations`
+    );
+  } else {
+    toast(`Compte ignoré dans les calculs et synchronisations${label}`);
+  }
 }
 
 function isApiConfigured() {
@@ -130,9 +162,13 @@ function isApiConfigured() {
 
 function getActiveSources() {
   const mode = getDataMode();
-  return mode === "api"
-    ? state.sources.filter((s) => s.kind === "api")
-    : state.sources.filter((s) => s.kind !== "api");
+  if (mode !== "api") {
+    return state.sources.filter((s) => s.kind !== "api");
+  }
+  const ignored = new Set(getApiConfig().ignoredAccounts);
+  return state.sources.filter(
+    (s) => s.kind === "api" && (s.isManual || !ignored.has(s.stableId))
+  );
 }
 
 function getManualSourceId() {
@@ -1124,13 +1160,31 @@ async function runApiSync(targetConnectionId = null) {
       ? conns.filter((c) => c.id === targetConnectionId)
       : conns;
 
+    const ignoredSet = new Set(cfg.ignoredAccounts || []);
+    const baseNameCounts = new Map();
+    for (const c of conns) {
+      for (const acc of c.accounts || []) {
+        const baseKey = buildDefaultApiAccountName({
+          bankName: c.aspspName,
+          accountName: acc.name,
+        }).toLowerCase();
+        baseNameCounts.set(baseKey, (baseNameCounts.get(baseKey) || 0) + 1);
+      }
+    }
+
     const tasks = [];
+    let ignoredCount = 0;
     for (const c of selected) {
       if (c.expired) {
         expiredWarning = true;
         continue;
       }
       for (const acc of c.accounts || []) {
+        const stId = acc.stableId || acc.uid;
+        if (stId && ignoredSet.has(stId)) {
+          ignoredCount++;
+          continue;
+        }
         tasks.push({ conn: c, acc });
       }
     }
@@ -1138,6 +1192,8 @@ async function runApiSync(targetConnectionId = null) {
     if (!tasks.length) {
       if (expiredWarning) {
         toast("Consentement bancaire expiré : cliquez sur Renouveler");
+      } else if (ignoredCount > 0) {
+        toast("Tous les comptes connectés sont ignorés. Réactivez-en au moins un dans Réglages.");
       } else {
         toast("Aucun compte bancaire connecté. Connectez une banque dans Réglages.");
       }
@@ -1151,7 +1207,8 @@ async function runApiSync(targetConnectionId = null) {
       updateHeader();
       if (state.tab === "settings") render();
 
-      const existingId = `api:${acc.stableId || acc.uid}`;
+      const stId = acc.stableId || acc.uid;
+      const existingId = `api:${stId}`;
       const existingSource = state.sources.find((s) => s.id === existingId) || null;
       const prevCount = existingSource?.rows?.length || 0;
       const { full, dateFrom } = computeSyncDateFrom(existingSource);
@@ -1163,8 +1220,18 @@ async function runApiSync(targetConnectionId = null) {
           dateFrom,
           full,
         });
-        const customAcc = customNames[acc.stableId] || existingSource?.account || "";
-        const nextSource = buildApiSourceRecord(existingSource, syncRes, customAcc);
+        const customAcc = customNames[stId] || "";
+        const baseLower = buildDefaultApiAccountName({
+          bankName: conn.aspspName,
+          accountName: acc.name,
+        }).toLowerCase();
+        const needsDisambig =
+          !customAcc &&
+          (baseNameCounts.get(baseLower) || 0) > 1 &&
+          (!existingSource?.account || existingSource.account.trim().toLowerCase() === baseLower);
+        const nextSource = buildApiSourceRecord(existingSource, syncRes, customAcc, {
+          disambiguate: needsDisambig,
+        });
         await saveSource(nextSource);
         syncedAccounts++;
         newBookedTotal += Math.max(0, nextSource.rows.length - prevCount);
@@ -1186,6 +1253,13 @@ async function runApiSync(targetConnectionId = null) {
     };
     savePrefs(state.prefs);
     state.sources = await getAllSources();
+    const disambiguated = disambiguateApiSources(state.sources, getApiConfig().accountNames);
+    if (disambiguated.length) {
+      for (const updated of disambiguated) {
+        await saveSource(updated);
+      }
+      state.sources = await getAllSources();
+    }
     state._userPickedAll = false;
     rebuild();
 
@@ -1820,7 +1894,10 @@ function renderOverview() {
   if (getDataMode() === "api") {
     for (const src of getActiveSources()) {
       if (src.balance && Number.isFinite(Number(src.balance.amount))) {
-        apiBalanceByAcc.set(src.account, Number(src.balance.amount));
+        apiBalanceByAcc.set(
+          src.account,
+          (apiBalanceByAcc.get(src.account) || 0) + Number(src.balance.amount)
+        );
       }
     }
   }
@@ -2496,6 +2573,19 @@ function renderApiSettingsSection(apiSources, embedded = false) {
   const isPriv = !!state.prefs.private;
   const apiNonManual = apiSources.filter((s) => !s.isManual);
   const srcByStable = new Map(apiNonManual.map((s) => [s.stableId, s]));
+  const ignoredSet = new Set(cfg.ignoredAccounts || []);
+  const customNames = cfg.accountNames || {};
+
+  const baseNameCounts = new Map();
+  for (const c of conns) {
+    for (const a of c.accounts || []) {
+      const baseKey = buildDefaultApiAccountName({
+        bankName: c.aspspName,
+        accountName: a.name,
+      }).toLowerCase();
+      baseNameCounts.set(baseKey, (baseNameCounts.get(baseKey) || 0) + 1);
+    }
+  }
 
   const lastSyncTxt = cfg.lastSyncAt
     ? new Date(cfg.lastSyncAt).toLocaleString("fr-FR", {
@@ -2573,12 +2663,19 @@ function renderApiSettingsSection(apiSources, embedded = false) {
                       ? `<span class="lr-badge ok">Actif · ${c.daysRemaining} j</span>`
                       : `<span class="lr-badge ok">Actif</span>`;
                     const accs = Array.isArray(c.accounts) ? c.accounts : [];
+                    const activeInConn = accs.filter(
+                      (a) => !ignoredSet.has(a.stableId || a.uid)
+                    ).length;
+                    const countLabel =
+                      activeInConn < accs.length
+                        ? `${activeInConn}/${accs.length} compte${accs.length > 1 ? "s" : ""} actif${activeInConn > 1 ? "s" : ""}`
+                        : `${accs.length} compte${accs.length > 1 ? "s" : ""}`;
                     return `
                       <div class="lr-card" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;">
                         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                           <div style="min-width:0;">
                             <div class="item-title">${esc(c.aspspName)}</div>
-                            <small>${esc(c.country || "")} · ${accs.length} compte${accs.length > 1 ? "s" : ""}</small>
+                            <small>${esc(c.country || "")} · ${countLabel}</small>
                           </div>
                           ${statusBadge}
                         </div>
@@ -2587,14 +2684,48 @@ function renderApiSettingsSection(apiSources, embedded = false) {
                             ? `<div class="lr-list">
                                 ${accs
                                   .map((a) => {
-                                    const localSrc = srcByStable.get(a.stableId);
+                                    const stId = a.stableId || a.uid || "";
+                                    const localSrc =
+                                      srcByStable.get(a.stableId) ||
+                                      (stId ? apiNonManual.find((s) => s.stableId === stId) : null);
+                                    const isIgnored = isApiAccountIgnored(stId);
+                                    const baseKey = buildDefaultApiAccountName({
+                                      bankName: c.aspspName,
+                                      accountName: a.name,
+                                    }).toLowerCase();
+                                    const needsDisambig = (baseNameCounts.get(baseKey) || 0) > 1;
+                                    const displayName =
+                                      (stId && customNames[stId]) ||
+                                      localSrc?.account ||
+                                      buildDefaultApiAccountName(
+                                        {
+                                          bankName: c.aspspName,
+                                          accountName: a.name,
+                                          ibanMasked: a.ibanMasked,
+                                          stableId: stId,
+                                        },
+                                        { disambiguate: needsDisambig }
+                                      );
                                     const balAmt = localSrc?.balance?.amount;
+                                    const balText =
+                                      balAmt !== undefined &&
+                                      balAmt !== null &&
+                                      Number.isFinite(Number(balAmt))
+                                        ? fmtAmount(Number(balAmt), isPriv)
+                                        : "";
                                     return `
-                                      <div class="opt" style="padding:8px 10px;background:var(--bg);">
+                                      <div class="opt lr-api-acc-row ${isIgnored ? "is-ignored" : ""}" style="padding:8px 10px;background:var(--bg);gap:8px;">
                                         <div style="min-width:0;flex:1;">
-                                          <div style="font-weight:600;font-size:0.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(
-                                            localSrc?.account || a.name
-                                          )}</div>
+                                          <div style="font-weight:600;font-size:0.88rem;display:flex;align-items:center;gap:6px;min-width:0;">
+                                            <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(
+                                              displayName
+                                            )}</span>
+                                            ${
+                                              isIgnored
+                                                ? `<span class="lr-badge" style="font-size:0.7rem;flex-shrink:0;">Ignoré</span>`
+                                                : ""
+                                            }
+                                          </div>
                                           <small class="tnum">${esc(a.ibanMasked || a.currency || "EUR")}${
                                       localSrc
                                         ? ` · ${localSrc.rows.length} op.${
@@ -2605,13 +2736,49 @@ function renderApiSettingsSection(apiSources, embedded = false) {
                                         : ""
                                     }</small>
                                         </div>
-                                        ${
-                                          balAmt !== undefined && balAmt !== null
-                                            ? `<div class="tnum" style="font-weight:700;font-size:0.88rem;flex-shrink:0;">${esc(
-                                                fmtAmount(Number(balAmt), isPriv)
-                                              )}</div>`
-                                            : ""
-                                        }
+                                        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                                          ${
+                                            balText
+                                              ? `<div class="tnum" style="font-weight:700;font-size:0.88rem;">${esc(
+                                                  balText
+                                                )}</div>`
+                                              : ""
+                                          }
+                                          ${
+                                            stId
+                                              ? `<button type="button" class="btn btn-ghost btn-icon" style="width:28px;height:28px;" data-api-rename-acc="${esc(
+                                                  stId
+                                                )}" data-api-acc-label="${esc(
+                                                  displayName
+                                                )}" data-api-acc-iban="${esc(
+                                                  a.ibanMasked || ""
+                                                )}" data-api-acc-bank="${esc(
+                                                  c.aspspName || ""
+                                                )}" data-api-acc-bal="${esc(
+                                                  balText
+                                                )}" title="Renommer ce compte" aria-label="Renommer ${esc(
+                                                  displayName
+                                                )}">${ICONS.edit}</button>
+                                                <button type="button" class="lr-toggle ${
+                                                  isIgnored ? "" : "on"
+                                                }" data-api-toggle-acc="${esc(
+                                                  stId
+                                                )}" data-api-acc-label="${esc(
+                                                  displayName
+                                                )}" data-api-has-local="${
+                                                  localSrc ? "1" : "0"
+                                                }" role="switch" aria-checked="${
+                                                  isIgnored ? "false" : "true"
+                                                }" title="${
+                                                  isIgnored
+                                                    ? "Activer ce compte"
+                                                    : "Ignorer ce compte"
+                                                }" aria-label="${
+                                                  isIgnored ? "Activer" : "Ignorer"
+                                                } ${esc(displayName)}"></button>`
+                                              : ""
+                                          }
+                                        </div>
                                       </div>
                                     `;
                                   })
@@ -2646,20 +2813,55 @@ function renderApiSettingsSection(apiSources, embedded = false) {
                       const acc = s.account || "Compte principal";
                       const accOpts = Array.from(new Set([...getAllKnownAccounts(), acc]));
                       const pdngCnt = Array.isArray(s.pendingRows) ? s.pendingRows.length : 0;
+                      const isIgnored = !s.isManual && isApiAccountIgnored(s.stableId);
+                      const balAmt = s.balance?.amount;
+                      const balText =
+                        !s.isManual &&
+                        balAmt !== undefined &&
+                        balAmt !== null &&
+                        Number.isFinite(Number(balAmt))
+                          ? fmtAmount(Number(balAmt), isPriv)
+                          : "";
+                      const subParts = [];
+                      if (!s.isManual && s.ibanMasked) subParts.push(esc(s.ibanMasked));
+                      subParts.push(`${s.rows.length} opération${s.rows.length > 1 ? "s" : ""}`);
+                      if (pdngCnt > 0) subParts.push(`${pdngCnt} en attente`);
+                      if (balText) subParts.push(esc(balText));
                       return `
-                        <div class="opt" style="flex-wrap:wrap;gap:8px;">
+                        <div class="opt lr-api-acc-row ${isIgnored ? "is-ignored" : ""}" style="flex-wrap:wrap;gap:8px;">
                           <div style="min-width:0;flex:1;">
-                            <div class="item-title">${esc(s.name)}</div>
-                            <small class="tnum">${s.rows.length} opération${s.rows.length > 1 ? "s" : ""}${
-                        pdngCnt > 0 ? ` · ${pdngCnt} en attente` : ""
-                      }</small>
+                            <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                              <div class="item-title">${esc(s.isManual ? s.name : acc)}</div>
+                              ${
+                                isIgnored
+                                  ? `<span class="lr-badge" style="font-size:0.7rem;flex-shrink:0;">Ignoré</span>`
+                                  : ""
+                              }
+                            </div>
+                            <small class="tnum">${subParts.join(" · ")}</small>
                           </div>
                           <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
                             ${
                               s.isManual
                                 ? `<span class="lr-badge">Manuel</span>`
-                                : `<select data-source-account="${esc(s.id)}" aria-label="Compte pour ${esc(
-                                    s.name
+                                : `${
+                                    s.stableId
+                                      ? `<button type="button" class="btn btn-ghost btn-icon" style="width:28px;height:28px;" data-api-rename-acc="${esc(
+                                          s.stableId
+                                        )}" data-api-acc-label="${esc(
+                                          acc
+                                        )}" data-api-acc-iban="${esc(
+                                          s.ibanMasked || ""
+                                        )}" data-api-acc-bank="${esc(
+                                          s.bankName || ""
+                                        )}" data-api-acc-bal="${esc(
+                                          balText
+                                        )}" title="Renommer ce compte" aria-label="Renommer ${esc(
+                                          acc
+                                        )}">${ICONS.edit}</button>`
+                                      : ""
+                                  }<select data-source-account="${esc(s.id)}" aria-label="Compte pour ${esc(
+                                    acc
                                   )}" style="width:auto;padding:6px 28px 6px 10px;font-size:0.82rem;">
                                     ${accOpts
                                       .map(
@@ -2691,6 +2893,8 @@ function renderSettings() {
   const mode = getDataMode();
   const csvSources = state.sources.filter((s) => s.kind !== "api");
   const apiSources = state.sources.filter((s) => s.kind === "api");
+  const ignoredSet = new Set(getApiConfig().ignoredAccounts || []);
+  const activeApiCount = apiSources.filter((s) => s.isManual || !ignoredSet.has(s.stableId)).length;
   const theme = state.prefs.theme || "auto";
   const expCats = getCategories("exp", state.prefs, false);
   const incCats = getCategories("inc", state.prefs, false);
@@ -2774,7 +2978,7 @@ function renderSettings() {
         </button>
         <button type="button" class="lr-mode-btn ${mode === "api" ? "active" : ""}" data-set-mode="api">
           <span>Mode API</span>
-          <small>${apiSources.length} compte${apiSources.length > 1 ? "s" : ""}</small>
+          <small>${activeApiCount} compte${activeApiCount > 1 ? "s" : ""}</small>
         </button>
       </div>
       <small>Les deux modes restent séparés sans doublons et partagent vos catégories, règles et budgets.</small>
@@ -3026,7 +3230,7 @@ function renderSettings() {
           : `<small style="text-align:center;display:block;">Pour installer : Chrome Android → menu ⋮ → « Ajouter à l'écran d'accueil » → « Installer » (iOS : Partager → Sur l'écran d'accueil)</small>`
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v41</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v42</small>
     </section>
   `;
 }
@@ -3892,6 +4096,102 @@ function openNewAccountModal(sourceId) {
   };
 }
 
+function openRenameApiAccountModal({
+  stableId,
+  currentName = "",
+  ibanMasked = "",
+  bankName = "",
+  balanceText = "",
+}) {
+  if (!stableId) return;
+  const metaParts = [bankName, ibanMasked, balanceText].filter(Boolean);
+  const modal = document.getElementById("modal-content");
+  modal.innerHTML = `
+    <div>
+      <h2>Renommer le compte</h2>
+      ${metaParts.length ? `<small class="tnum">${esc(metaParts.join(" · "))}</small>` : ""}
+    </div>
+    <div>
+      <small>Nom personnalisé dans Mbongo</small>
+      <input type="text" id="rename-api-acc-input" value="${esc(
+        currentName
+      )}" placeholder="ex. N26 Principal, N26 Espaces…" style="margin-top:4px;" />
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button class="btn btn-secondary" id="rename-api-acc-cancel" type="button">Annuler</button>
+      <button class="btn btn-primary" id="rename-api-acc-save" type="button">Enregistrer</button>
+    </div>
+  `;
+  openModal();
+
+  const input = document.getElementById("rename-api-acc-input");
+  input.focus();
+  input.select();
+
+  const submit = async () => {
+    const newName = String(input.value || "").trim().replace(/\s+/g, " ");
+    if (!newName) {
+      toast("Saisissez un nom de compte.");
+      input.focus();
+      return;
+    }
+
+    const cfg = getApiConfig();
+    state.prefs.apiConfig = {
+      ...cfg,
+      accountNames: {
+        ...(cfg.accountNames || {}),
+        [stableId]: newName,
+      },
+    };
+
+    const src = state.sources.find(
+      (s) => s.kind === "api" && (s.stableId === stableId || s.id === `api:${stableId}`)
+    );
+    const prevName = src?.account || currentName;
+
+    if (src) {
+      src.account = newName;
+      if (Array.isArray(src.rows)) {
+        for (const r of src.rows) {
+          if (r.account) r.account = newName;
+        }
+      }
+      await saveSource(src);
+      state.sources = await getAllSources();
+    }
+
+    const otherUsesPrev = prevName
+      ? state.sources.some((s) => s.kind === "api" && (s.account || "") === prevName)
+      : false;
+
+    const nextAccounts = new Set(state.prefs.accounts || []);
+    if (prevName && prevName !== newName && !otherUsesPrev) {
+      nextAccounts.delete(prevName);
+    }
+    nextAccounts.add(newName);
+    state.prefs.accounts = Array.from(nextAccounts);
+
+    if (prevName && state.selectedAccount === prevName && !otherUsesPrev) {
+      state.selectedAccount = newName;
+    }
+
+    savePrefs(state.prefs);
+    closeModal();
+    rebuild();
+    toast(`Compte renommé en « ${newName} »`);
+  };
+
+  document.getElementById("rename-api-acc-cancel").onclick = closeModal;
+  document.getElementById("rename-api-acc-save").onclick = submit;
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submit();
+    }
+  };
+}
+
 function openRenameAccountModal(accName) {
   const modal = document.getElementById("modal-content");
   modal.innerHTML = `
@@ -4471,6 +4771,28 @@ function bindViewEvents() {
     };
   });
 
+  document.querySelectorAll("[data-api-rename-acc]").forEach((btn) => {
+    btn.onclick = () => {
+      openRenameApiAccountModal({
+        stableId: btn.dataset.apiRenameAcc,
+        currentName: btn.dataset.apiAccLabel || "",
+        ibanMasked: btn.dataset.apiAccIban || "",
+        bankName: btn.dataset.apiAccBank || "",
+        balanceText: btn.dataset.apiAccBal || "",
+      });
+    };
+  });
+
+  document.querySelectorAll("[data-api-toggle-acc]").forEach((btn) => {
+    btn.onclick = () => {
+      toggleApiAccountIgnored(
+        btn.dataset.apiToggleAcc,
+        btn.dataset.apiAccLabel || "",
+        btn.dataset.apiHasLocal === "1"
+      );
+    };
+  });
+
   document.querySelectorAll("[data-source-account]").forEach((el) => {
     el.onchange = async () => {
       const srcId = el.dataset.sourceAccount;
@@ -4785,7 +5107,7 @@ function bindViewEvents() {
         }
         await Promise.all([
           fetch("./index.html", { cache: "reload" }).catch(() => {}),
-          fetch("./manifest.json?v=41", { cache: "reload" }).catch(() => {}),
+          fetch("./manifest.json?v=42", { cache: "reload" }).catch(() => {}),
           fetch("./sw.js", { cache: "reload" }).catch(() => {}),
           fetch("./css/laruche.css", { cache: "reload" }).catch(() => {}),
           fetch("./js/app.js", { cache: "reload" }).catch(() => {}),
@@ -4957,6 +5279,13 @@ async function init() {
   document.getElementById("nav-icon-settings").innerHTML = ICONS.settings;
 
   state.sources = await getAllSources();
+  const disambiguated = disambiguateApiSources(state.sources, getApiConfig().accountNames);
+  if (disambiguated.length) {
+    for (const updated of disambiguated) {
+      await saveSource(updated);
+    }
+    state.sources = await getAllSources();
+  }
   rebuild();
   updateInstallUI();
 

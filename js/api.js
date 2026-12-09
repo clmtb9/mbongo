@@ -281,7 +281,95 @@ export function computeSyncDateFrom(existingSource) {
   };
 }
 
-export function buildApiSourceRecord(existingSource, syncResult, customAccountName = "") {
+export function extractAccountSuffix(ibanMasked = "", stableId = "") {
+  const cleanIban = String(ibanMasked || "").replace(/[^a-zA-Z0-9]/g, "");
+  if (cleanIban.length >= 4) {
+    return cleanIban.slice(-4).toUpperCase();
+  }
+  const cleanStable = String(stableId || "").replace(/[^a-zA-Z0-9]/g, "");
+  if (cleanStable.length >= 4) {
+    return cleanStable.slice(-4).toUpperCase();
+  }
+  return "";
+}
+
+export function buildDefaultApiAccountName(
+  { bankName = "", accountName = "", ibanMasked = "", stableId = "" } = {},
+  { disambiguate = false } = {}
+) {
+  const cleanBank = String(bankName || "").trim();
+  const cleanAcc = String(accountName || "").trim() || "Compte bancaire";
+  let base =
+    cleanBank && !cleanAcc.toLowerCase().includes(cleanBank.toLowerCase())
+      ? `${cleanBank} · ${cleanAcc}`
+      : cleanAcc;
+  if (disambiguate) {
+    const suffix = extractAccountSuffix(ibanMasked, stableId);
+    if (suffix && !base.toUpperCase().includes(suffix)) {
+      base = `${base} · •••• ${suffix}`;
+    }
+  }
+  return base;
+}
+
+export function disambiguateApiSources(sources = [], customAccountNames = {}) {
+  const apiNonManual = (Array.isArray(sources) ? sources : []).filter(
+    (s) => s && s.kind === "api" && !s.isManual
+  );
+  if (!apiNonManual.length) return [];
+
+  const counts = new Map();
+  for (const s of apiNonManual) {
+    const key = String(s.account || "").trim().toLowerCase();
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+
+  const usedLower = new Set();
+  for (const s of apiNonManual) {
+    const key = String(s.account || "").trim().toLowerCase();
+    const hasCustom = Boolean(s.stableId && customAccountNames?.[s.stableId]);
+    if (hasCustom || (counts.get(key) || 0) === 1) {
+      if (key) usedLower.add(key);
+    }
+  }
+
+  const changedSources = [];
+  for (const s of apiNonManual) {
+    const key = String(s.account || "").trim().toLowerCase();
+    const hasCustom = Boolean(s.stableId && customAccountNames?.[s.stableId]);
+    if (hasCustom || (counts.get(key) || 0) <= 1) continue;
+
+    let candidate = buildDefaultApiAccountName(
+      {
+        bankName: s.bankName || "",
+        accountName: s.name || s.account || "",
+        ibanMasked: s.ibanMasked || "",
+        stableId: s.stableId || "",
+      },
+      { disambiguate: true }
+    );
+    if (usedLower.has(candidate.toLowerCase())) {
+      let idx = 2;
+      while (usedLower.has(`${candidate} #${idx}`.toLowerCase())) {
+        idx++;
+      }
+      candidate = `${candidate} #${idx}`;
+    }
+    usedLower.add(candidate.toLowerCase());
+    if (candidate !== s.account) {
+      changedSources.push({ ...s, account: candidate });
+    }
+  }
+
+  return changedSources;
+}
+
+export function buildApiSourceRecord(
+  existingSource,
+  syncResult,
+  customAccountName = "",
+  { disambiguate = false } = {}
+) {
   const stableId =
     syncResult.account?.stableId ||
     existingSource?.stableId ||
@@ -289,12 +377,15 @@ export function buildApiSourceRecord(existingSource, syncResult, customAccountNa
     "default";
   const bankName = syncResult.bankName || existingSource?.bankName || "";
   const rawAccName = syncResult.account?.name || "Compte bancaire";
+  const ibanMasked = syncResult.account?.ibanMasked || existingSource?.ibanMasked || "";
+  const customClean = String(customAccountName || "").trim();
   const account =
-    String(customAccountName || "").trim() ||
-    existingSource?.account ||
-    (bankName && !rawAccName.toLowerCase().includes(bankName.toLowerCase())
-      ? `${bankName} · ${rawAccName}`
-      : rawAccName);
+    customClean ||
+    (!disambiguate && existingSource?.account ? existingSource.account : "") ||
+    buildDefaultApiAccountName(
+      { bankName, accountName: rawAccName, ibanMasked, stableId },
+      { disambiguate }
+    );
 
   const mergedBooked = mergeBookedRows(existingSource?.rows || [], syncResult.booked || []);
   const reconciledPending = reconcilePendingRows(mergedBooked, syncResult.pending || []);
@@ -307,9 +398,9 @@ export function buildApiSourceRecord(existingSource, syncResult, customAccountNa
     connectionId: syncResult.connectionId,
     accountUid: syncResult.account?.uid || existingSource?.accountUid || "",
     bankName,
-    ibanMasked: syncResult.account?.ibanMasked || existingSource?.ibanMasked || "",
+    ibanMasked,
     currency: syncResult.account?.currency || existingSource?.currency || "EUR",
-    name: bankName ? `${bankName} · ${rawAccName}` : rawAccName,
+    name: buildDefaultApiAccountName({ bankName, accountName: rawAccName }),
     account,
     importedAt: syncedAt,
     lastSyncedAt: syncedAt,
