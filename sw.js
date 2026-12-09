@@ -1,4 +1,4 @@
-const CACHE_NAME = "mbongo-pwa-v38";
+const CACHE_NAME = "mbongo-pwa-v39";
 const ASSETS = [
   "./",
   "./index.html",
@@ -8,6 +8,8 @@ const ASSETS = [
   "./favicon-32x32.png",
   "./icons/icon-dark-48x48.png",
   "./icons/icon-light-48x48.png",
+  "./icons/logo-white-96x96.png",
+  "./icons/logo-black-96x96.png",
   "./icons/icon-192x192.png",
   "./icons/icon-512x512.png",
   "./icons/maskable-dark-192x192.png",

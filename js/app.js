@@ -620,10 +620,17 @@ function openPinScreen({ mode = "unlock", title, subtitle, onSuccess, onCancel }
 
   const renderPinUI = () => {
     const copy = getHeaderCopy();
+    const isLight =
+      state.prefs.theme === "light" ||
+      ((!state.prefs.theme || state.prefs.theme === "auto") &&
+        window.matchMedia("(prefers-color-scheme: light)").matches);
+    const pinLogoSrc = isLight ? "./icons/logo-black-96x96.png" : "./icons/logo-white-96x96.png";
     el.innerHTML = `
       <div class="lr-pin-box">
         <div class="lr-pin-header">
-          <span class="lr-logo" style="width:44px;height:44px;border-radius:14px;">${ICONS.lock}</span>
+          <span class="lr-logo" style="width:48px;height:48px;border-radius:14px;">
+            <img src="${pinLogoSrc}" alt="" width="28" height="28" style="display:block;object-fit:contain;" />
+          </span>
           <div class="lr-pin-title">${esc(copy.t)}</div>
           <small id="pin-sub">${esc(copy.s)}</small>
         </div>
@@ -870,6 +877,14 @@ function applyThemeAttr() {
   const fav = document.getElementById("app-favicon");
   if (fav) {
     fav.href = isLight ? "./icons/icon-light-48x48.png" : "./icons/icon-dark-48x48.png";
+  }
+  const headerLogo = document.getElementById("app-header-logo");
+  if (headerLogo) {
+    headerLogo.src = isLight ? "./icons/logo-black-96x96.png" : "./icons/logo-white-96x96.png";
+  }
+  const metaTheme = document.getElementById("meta-theme-color");
+  if (metaTheme) {
+    metaTheme.setAttribute("content", isLight ? "#f6f6f7" : "#0e0e10");
   }
 }
 
@@ -2181,7 +2196,7 @@ function renderSettings() {
           : `<small style="text-align:center;display:block;">Pour installer : Chrome Android → menu ⋮ → « Ajouter à l'écran d'accueil » → « Installer » (iOS : Partager → Sur l'écran d'accueil)</small>`
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v38</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v39</small>
     </section>
   `;
 }
@@ -3780,7 +3795,7 @@ function bindViewEvents() {
         }
         await Promise.all([
           fetch("./index.html", { cache: "reload" }).catch(() => {}),
-          fetch("./manifest.json?v=38", { cache: "reload" }).catch(() => {}),
+          fetch("./manifest.json?v=39", { cache: "reload" }).catch(() => {}),
           fetch("./sw.js", { cache: "reload" }).catch(() => {}),
           fetch("./css/laruche.css", { cache: "reload" }).catch(() => {}),
           fetch("./js/app.js", { cache: "reload" }).catch(() => {}),
