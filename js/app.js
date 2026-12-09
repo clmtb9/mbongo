@@ -18,7 +18,11 @@ import {
   disconnectBank,
   fetchBanks,
   fetchConnections,
+  mergeSyncedPrefs,
   normalizeWorkerUrl,
+  pullEncryptedPrefs,
+  pushEncryptedPrefs,
+  shouldAutoSync,
   startBankConnect,
   syncAccountAllPages,
   testWorkerHealth,
@@ -36,6 +40,7 @@ import {
   DEFAULT_FALLBACK_EXPENSE,
   DEFAULT_FALLBACK_INCOME,
   deleteCategory,
+  deleteMerchantAlias,
   detectUnusualExpenses,
   fmtAmount,
   fmtMonthLabel,
@@ -48,6 +53,7 @@ import {
   monthlySeries,
   renameCategory,
   restoreDefaultCategories,
+  setMerchantAlias,
 } from "./engine.js";
 
 // Icônes SVG inline LaRuche (stroke="currentColor", stroke-width="2", round)
@@ -126,6 +132,8 @@ function getApiConfig() {
     lastSyncAt: cfg.lastSyncAt || null,
     accountNames: cfg.accountNames || {},
     ignoredAccounts: Array.isArray(cfg.ignoredAccounts) ? cfg.ignoredAccounts : [],
+    autoSyncOnOpen: cfg.autoSyncOnOpen !== false,
+    lastPrefsSyncAt: cfg.lastPrefsSyncAt || null,
   };
 }
 
@@ -368,6 +376,7 @@ function getFilteredTransactions(respectTabFilters = true) {
       pool = pool.filter(
         (t) =>
           t.label.toLowerCase().includes(q) ||
+          (t.rawLabel && t.rawLabel.toLowerCase().includes(q)) ||
           t.category.toLowerCase().includes(q) ||
           t.date.includes(q) ||
           t.amount.toFixed(2).includes(q) ||
@@ -688,6 +697,9 @@ const state = {
   apiSyncProgress: "",
   _apiConfigOpen: false,
   _apiAwaitReturn: false,
+  _autoSyncAttemptedAt: 0,
+  _aliasesOpen: false,
+  prefsSyncBusy: false,
   mixedCsvReport: new Map(),
   mixedRelaySummary: [],
 };
@@ -1180,7 +1192,38 @@ async function refreshApiConnections(silent = false) {
   }
 }
 
-async function runApiSync(targetConnectionId = null) {
+async function maybeRunAutoSync(conns = null) {
+  if (getDataMode() === "csv" || !isApiConfigured()) return false;
+  const cfg = getApiConfig();
+  if (!cfg.autoSyncOnOpen || state.apiSyncing || isPinScreenOpen()) return false;
+  const now = Date.now();
+  if (!shouldAutoSync(cfg.lastSyncAt, now, 6)) return false;
+  if (state._autoSyncAttemptedAt && now - state._autoSyncAttemptedAt < 15 * 60 * 1000) {
+    return false;
+  }
+
+  let connList = Array.isArray(conns)
+    ? conns
+    : Array.isArray(state.apiConnections)
+    ? state.apiConnections
+    : null;
+  if (!connList) {
+    connList = await refreshApiConnections(true);
+  }
+  if (!Array.isArray(connList) || !connList.length) return false;
+
+  const ignoredSet = new Set(cfg.ignoredAccounts || []);
+  const hasSyncableAccount = connList.some(
+    (c) => !c.expired && (c.accounts || []).some((a) => !ignoredSet.has(a.stableId || a.uid))
+  );
+  if (!hasSyncableAccount) return false;
+
+  state._autoSyncAttemptedAt = Date.now();
+  await runApiSync(null, { silentIfEmpty: true });
+  return true;
+}
+
+async function runApiSync(targetConnectionId = null, { silentIfEmpty = false } = {}) {
   if (state.apiSyncing) return;
   if (!isApiConfigured()) {
     toast("Configurez d'abord le relais Cloudflare dans Réglages");
@@ -1241,12 +1284,14 @@ async function runApiSync(targetConnectionId = null) {
     }
 
     if (!tasks.length) {
-      if (expiredWarning) {
-        toast("Consentement bancaire expiré : cliquez sur Renouveler");
-      } else if (ignoredCount > 0) {
-        toast("Tous les comptes connectés sont ignorés. Réactivez-en au moins un dans Réglages.");
-      } else {
-        toast("Aucun compte bancaire connecté. Connectez une banque dans Réglages.");
+      if (!silentIfEmpty) {
+        if (expiredWarning) {
+          toast("Consentement bancaire expiré : cliquez sur Renouveler");
+        } else if (ignoredCount > 0) {
+          toast("Tous les comptes connectés sont ignorés. Réactivez-en au moins un dans Réglages.");
+        } else {
+          toast("Aucun compte bancaire connecté. Connectez une banque dans Réglages.");
+        }
       }
       return;
     }
@@ -1821,8 +1866,46 @@ function renderCategoryEvolutionSVG(category, txs, isPriv) {
   `;
 }
 
+function renderConsentExpiryBanner() {
+  if (getDataMode() === "csv" || !isApiConfigured() || !Array.isArray(state.apiConnections)) {
+    return "";
+  }
+  const alerting = state.apiConnections.filter(
+    (c) =>
+      c.expired ||
+      (c.daysRemaining !== null && c.daysRemaining !== undefined && Number(c.daysRemaining) <= 14)
+  );
+  if (!alerting.length) return "";
+  const hasExpired = alerting.some((c) => c.expired);
+  return `
+    <div class="banner ${hasExpired ? "bad-ring" : "warn-ring"}" style="flex-direction:column;align-items:stretch;gap:8px;">
+      <h2 style="color:${hasExpired ? "var(--bad)" : "#f59e0b"};">
+        ${hasExpired ? "Connexion bancaire expirée" : "Consentement bancaire à renouveler"}
+      </h2>
+      ${alerting
+        .map(
+          (c) => `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div style="min-width:0;">
+            <span style="font-weight:600;">${esc(c.aspspName)}</span>
+            <small class="tnum ${c.expired ? "bad" : "warn"}" style="margin-left:6px;">
+              ${c.expired ? "Expiré" : `Expire dans ${Number(c.daysRemaining)} j`}
+            </small>
+          </div>
+          <button type="button" class="btn btn-secondary" data-api-renew="${esc(c.id)}" data-api-country="${esc(
+            c.country || "FR"
+          )}" style="padding:5px 10px;font-size:0.78rem;">Renouveler</button>
+        </div>
+      `
+        )
+        .join("")}
+    </div>
+  `;
+}
+
 function renderOverview() {
   const isPriv = !!state.prefs.private;
+  const expiryBanner = renderConsentExpiryBanner();
   if (!state.dataset.txs.length) {
     const mode = getDataMode();
     if (mode === "api" || mode === "mixed") {
@@ -1875,11 +1958,13 @@ function renderOverview() {
       `;
       if (mode === "api") {
         return `
+          ${expiryBanner}
           ${renderPendingBanner(isPriv)}
           ${apiCard}
         `;
       }
       return `
+        ${expiryBanner}
         ${renderPendingBanner(isPriv)}
         <section class="lr-section">
           <h2>Mode Mixte · Importer un CSV</h2>
@@ -1979,6 +2064,7 @@ function renderOverview() {
   return `
     ${renderPeriodBar()}
     ${renderAccountBar()}
+    ${expiryBanner}
     ${budgetAlertBanner}
 
     <section class="lr-section">
@@ -2669,6 +2755,14 @@ function renderApiSettingsSection(apiSources, embedded = false) {
         minute: "2-digit",
       })
     : "Jamais";
+  const lastPrefsSyncTxt = cfg.lastPrefsSyncAt
+    ? new Date(cfg.lastPrefsSyncAt).toLocaleString("fr-FR", {
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "";
 
   return `
     ${embedded ? `<div style="display:flex;flex-direction:column;gap:12px;">` : `<section class="lr-section"><h2>Synchronisation bancaire (API)</h2>` }
@@ -2713,6 +2807,40 @@ function renderApiSettingsSection(apiSources, embedded = false) {
           }>Connecter une banque</button>
         </div>
         <small class="tnum">Dernière synchro : ${esc(lastSyncTxt)}</small>
+
+        <div class="opt">
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:600;font-size:0.88rem;">Synchro auto à l'ouverture (> 6 h)</div>
+            <small>Évite les limites bancaires (~4 appels/j max par compte)</small>
+          </div>
+          <button type="button" class="lr-toggle ${cfg.autoSyncOnOpen ? "on" : ""}" id="toggle-api-autosync" role="switch" aria-checked="${
+            cfg.autoSyncOnOpen ? "true" : "false"
+          }" aria-label="Synchro automatique à l'ouverture"></button>
+        </div>
+
+        <div class="lr-card" style="padding:12px 14px;display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="font-weight:600;font-size:0.88rem;">Synchro réglages PC ↔ Mobile (chiffrée)</span>
+            ${
+              lastPrefsSyncTxt
+                ? `<small class="tnum">MàJ ${esc(lastPrefsSyncTxt)}</small>`
+                : `<span class="lr-badge">AES-GCM</span>`
+            }
+          </div>
+          <small>Catégories, règles, alias, budgets et noms de comptes chiffrés en AES-256-GCM dans votre navigateur.</small>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary" id="btn-prefs-push" ${
+              state.prefsSyncBusy ? "disabled" : ""
+            } style="flex:1;min-width:120px;">${
+              state.prefsSyncBusy ? "Synchro…" : "Envoyer"
+            }</button>
+            <button type="button" class="btn btn-secondary" id="btn-prefs-pull" ${
+              state.prefsSyncBusy ? "disabled" : ""
+            } style="flex:1;min-width:120px;">${
+              state.prefsSyncBusy ? "Synchro…" : "Récupérer"
+            }</button>
+          </div>
+        </div>
 
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;">
           <h2>Banques connectées</h2>
@@ -3351,6 +3479,45 @@ function renderSettings() {
     </section>
 
     <section class="lr-section">
+      <h2>Alias de marchands</h2>
+      <details class="lr-card" id="aliases-details" style="padding:14px 16px;" ${state._aliasesOpen ? "open" : ""}>
+        <summary style="cursor:pointer;font-weight:600;list-style:none;display:flex;justify-content:space-between;align-items:center;">
+          <span>Renommage automatique</span>
+          <small class="tnum">${Object.keys(state.prefs.aliases || {}).length} alias</small>
+        </summary>
+        <div style="margin-top:12px;display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input type="text" id="alias-pat-input" placeholder="Texte contenu (ex. amzn mktp)" style="flex:1;min-width:130px;" />
+            <input type="text" id="alias-name-input" placeholder="Nom affiché (ex. Amazon)" style="flex:1;min-width:130px;" />
+            <button class="btn btn-primary" id="alias-add-btn" type="button" style="flex-shrink:0;">Ajouter</button>
+          </div>
+          ${
+            Object.keys(state.prefs.aliases || {}).length
+              ? `<div class="lr-list">
+                  ${Object.entries(state.prefs.aliases || {})
+                    .sort((a, b) => a[1].localeCompare(b[1], "fr"))
+                    .map(
+                      ([pat, target]) => `
+                        <div class="opt" style="padding:8px 10px;">
+                          <div style="min-width:0;flex:1;">
+                            <div style="font-weight:600;font-size:0.86rem;">${esc(target)}</div>
+                            <small style="word-break:break-word;">contient « ${esc(pat)} »</small>
+                          </div>
+                          <button type="button" class="btn btn-ghost btn-icon" data-del-alias="${esc(
+                            pat
+                          )}" title="Supprimer">${ICONS.trash}</button>
+                        </div>
+                      `
+                    )
+                    .join("")}
+                </div>`
+              : `<small>Renommez automatiquement les libellés bancaires illisibles (ex. CB*AMZN MKTP → Amazon).</small>`
+          }
+        </div>
+      </details>
+    </section>
+
+    <section class="lr-section">
       <h2>Sauvegarde locale</h2>
       <div class="lr-grid">
         <button class="btn btn-secondary" id="btn-export-json">Exporter (.json)</button>
@@ -3372,7 +3539,7 @@ function renderSettings() {
           : `<small style="text-align:center;display:block;">Pour installer : Chrome Android → menu ⋮ → « Ajouter à l'écran d'accueil » → « Installer » (iOS : Partager → Sur l'écran d'accueil)</small>`
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v43</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v44</small>
     </section>
   `;
 }
@@ -3566,7 +3733,12 @@ function openTxModal(tx) {
         <span class="item-icon ${tx.flow === "inc" ? "in" : ""}" style="margin-top:2px;">${tx.flow === "inc" ? ICONS.in : ICONS.out}</span>
         <div style="min-width:0;">
           <h2>Détail de l'opération</h2>
-          <div style="font-weight:700;font-size:1.08rem;margin-top:3px;word-break:break-word;">${esc(tx.label)}</div>
+          <div id="modal-tx-title" style="font-weight:700;font-size:1.08rem;margin-top:3px;word-break:break-word;">${esc(tx.label)}</div>
+          <small id="modal-raw-label" style="display:${
+            tx.rawLabel && tx.rawLabel !== tx.label ? "block" : "none"
+          };opacity:0.75;">${
+            tx.rawLabel && tx.rawLabel !== tx.label ? `Libellé banque : ${esc(tx.rawLabel)}` : ""
+          }</small>
           <small id="modal-cat-reason">${esc(tx.catReason || "Classement automatique")}</small>
         </div>
       </div>
@@ -3646,6 +3818,20 @@ function openTxModal(tx) {
           </div>`
         : ""
     }
+
+    <div>
+      <h2 style="margin-bottom:6px;">Alias marchand</h2>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <input type="text" id="modal-alias-input" value="${esc(
+          tx.aliasPattern ? tx.label : ""
+        )}" placeholder="Renommer ce marchand (ex. Amazon, Carrefour…)" />
+        <button type="button" class="btn btn-secondary" id="modal-alias-save" style="flex-shrink:0;">Appliquer</button>
+        <button type="button" class="btn btn-ghost" id="modal-alias-clear" style="flex-shrink:0;color:var(--bad);display:${
+          tx.aliasPattern ? "inline-flex" : "none"
+        };">Retirer</button>
+      </div>
+      <small>Appliqué automatiquement à toutes les opérations similaires passées et futures.</small>
+    </div>
 
     <div>
       <h2 style="margin-bottom:6px;">Tags</h2>
@@ -3775,15 +3961,79 @@ function openTxModal(tx) {
     });
   };
 
+  const txTitleEl = document.getElementById("modal-tx-title");
+  const rawLabelEl = document.getElementById("modal-raw-label");
+  const aliasInput = document.getElementById("modal-alias-input");
+  const aliasSaveBtn = document.getElementById("modal-alias-save");
+  const aliasClearBtn = document.getElementById("modal-alias-clear");
+  let activeAliasPattern = tx.aliasPattern || "";
+
   const refreshTxModal = () => {
     const fresh = state.dataset.txs.find((t) => t.id === tx.id);
     if (!fresh) return;
     currentCat = fresh.category;
+    activeAliasPattern = fresh.aliasPattern || "";
+    if (txTitleEl) txTitleEl.textContent = fresh.label;
+    if (rawLabelEl) {
+      const showRaw = Boolean(fresh.rawLabel && fresh.rawLabel !== fresh.label);
+      rawLabelEl.style.display = showRaw ? "block" : "none";
+      rawLabelEl.textContent = showRaw ? `Libellé banque : ${fresh.rawLabel}` : "";
+    }
+    if (aliasInput) aliasInput.value = fresh.aliasPattern ? fresh.label : "";
+    if (aliasClearBtn) aliasClearBtn.style.display = fresh.aliasPattern ? "inline-flex" : "none";
     catLabel.textContent = fresh.category;
     if (catReasonEl) catReasonEl.textContent = fresh.catReason || "Classement automatique";
     if (badgesEl) badgesEl.innerHTML = buildBadgesHtml(fresh);
     renderModalCatList();
   };
+
+  if (aliasSaveBtn && aliasInput) {
+    const saveAlias = () => {
+      const pat = activeAliasPattern || tx.norm;
+      const val = String(aliasInput.value || "").trim().replace(/\s+/g, " ");
+      if (!val) {
+        if (activeAliasPattern) {
+          deleteMerchantAlias(state.prefs, activeAliasPattern);
+          savePrefs(state.prefs);
+          rebuild();
+          refreshTxModal();
+          toast("Alias marchand retiré");
+        } else {
+          toast("Saisissez un nom d'affichage pour ce marchand.");
+          aliasInput.focus();
+        }
+        return;
+      }
+      const res = setMerchantAlias(state.prefs, pat, val);
+      if (!res.ok) {
+        toast(res.error);
+        aliasInput.focus();
+        return;
+      }
+      savePrefs(state.prefs);
+      rebuild();
+      refreshTxModal();
+      toast(`Alias « ${res.name} » appliqué`);
+    };
+    aliasSaveBtn.onclick = saveAlias;
+    aliasInput.onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        saveAlias();
+      }
+    };
+  }
+
+  if (aliasClearBtn) {
+    aliasClearBtn.onclick = () => {
+      if (!activeAliasPattern) return;
+      deleteMerchantAlias(state.prefs, activeAliasPattern);
+      savePrefs(state.prefs);
+      rebuild();
+      refreshTxModal();
+      toast("Alias marchand retiré");
+    };
+  }
 
   const applyCategory = (pickedCat) => {
     currentCat = pickedCat;
@@ -4880,6 +5130,99 @@ function bindViewEvents() {
     btnApiSyncAll.onclick = () => runApiSync();
   }
 
+  const toggleAutoSync = document.getElementById("toggle-api-autosync");
+  if (toggleAutoSync) {
+    toggleAutoSync.onclick = () => {
+      const cfg = getApiConfig();
+      const nextVal = !cfg.autoSyncOnOpen;
+      state.prefs.apiConfig = {
+        ...cfg,
+        autoSyncOnOpen: nextVal,
+      };
+      savePrefs(state.prefs);
+      render();
+      toast(
+        nextVal
+          ? "Synchro automatique activée (> 6 h)"
+          : "Synchro automatique à l'ouverture désactivée"
+      );
+    };
+  }
+
+  const btnPrefsPush = document.getElementById("btn-prefs-push");
+  if (btnPrefsPush) {
+    btnPrefsPush.onclick = async () => {
+      if (state.prefsSyncBusy) return;
+      state.prefsSyncBusy = true;
+      render();
+      try {
+        const res = await pushEncryptedPrefs(getApiConfig(), state.prefs);
+        state.prefs.apiConfig = {
+          ...getApiConfig(),
+          lastPrefsSyncAt: res.updatedAt || new Date().toISOString(),
+        };
+        savePrefs(state.prefs);
+        toast("Réglages chiffrés et envoyés sur Cloudflare");
+      } catch (err) {
+        toast(err.message || "Échec de l'envoi chiffré");
+      } finally {
+        state.prefsSyncBusy = false;
+        render();
+      }
+    };
+  }
+
+  const btnPrefsPull = document.getElementById("btn-prefs-pull");
+  if (btnPrefsPull) {
+    btnPrefsPull.onclick = async () => {
+      if (state.prefsSyncBusy) return;
+      state.prefsSyncBusy = true;
+      render();
+      try {
+        const res = await pullEncryptedPrefs(getApiConfig());
+        if (!res.exists) {
+          toast("Aucune sauvegarde chiffrée trouvée sur Cloudflare");
+          return;
+        }
+        state.prefs = mergeSyncedPrefs(state.prefs, res.prefs);
+        state.prefs.apiConfig = {
+          ...getApiConfig(),
+          lastPrefsSyncAt: res.updatedAt || new Date().toISOString(),
+        };
+        savePrefs(state.prefs);
+
+        const syncedAccNames = getApiConfig().accountNames || {};
+        let sourcesUpdated = false;
+        for (const src of state.sources) {
+          if (src.kind === "api" && !src.isManual && src.stableId) {
+            const nextAccName = syncedAccNames[src.stableId];
+            if (nextAccName && src.account !== nextAccName) {
+              src.account = nextAccName;
+              if (Array.isArray(src.rows)) {
+                for (const r of src.rows) {
+                  if (r.account) r.account = nextAccName;
+                }
+              }
+              await saveSource(src);
+              sourcesUpdated = true;
+            }
+          }
+        }
+        if (sourcesUpdated) {
+          state.sources = await getAllSources();
+        }
+        applyThemeAttr();
+        rebuild();
+        toast("Réglages récupérés et appliqués");
+      } catch (err) {
+        toast(err.message || "Échec de récupération des réglages");
+      } finally {
+        state.prefsSyncBusy = false;
+        render();
+      }
+    };
+  }
+
   const btnApiConnectBank = document.getElementById("btn-api-connect-bank");
   if (btnApiConnectBank) {
     btnApiConnectBank.onclick = () => openConnectBankModal();
@@ -5217,6 +5560,47 @@ function bindViewEvents() {
     };
   });
 
+  const aliasesDetails = document.getElementById("aliases-details");
+  if (aliasesDetails) {
+    aliasesDetails.ontoggle = () => {
+      state._aliasesOpen = aliasesDetails.open;
+    };
+  }
+  const aliasPatInput = document.getElementById("alias-pat-input");
+  const aliasNameInput = document.getElementById("alias-name-input");
+  const aliasAddBtn = document.getElementById("alias-add-btn");
+  if (aliasAddBtn && aliasPatInput && aliasNameInput) {
+    const addAlias = () => {
+      const res = setMerchantAlias(state.prefs, aliasPatInput.value, aliasNameInput.value);
+      if (!res.ok) {
+        toast(res.error);
+        if (!aliasPatInput.value.trim()) aliasPatInput.focus();
+        else aliasNameInput.focus();
+        return;
+      }
+      savePrefs(state.prefs);
+      state._aliasesOpen = true;
+      rebuild();
+      toast(`Alias « ${res.name} » enregistré`);
+    };
+    aliasAddBtn.onclick = addAlias;
+    aliasNameInput.onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addAlias();
+      }
+    };
+  }
+  document.querySelectorAll("[data-del-alias]").forEach((el) => {
+    el.onclick = () => {
+      deleteMerchantAlias(state.prefs, el.dataset.delAlias);
+      savePrefs(state.prefs);
+      state._aliasesOpen = true;
+      rebuild();
+      toast("Alias supprimé");
+    };
+  });
+
   const btnExport = document.getElementById("btn-export-json");
   if (btnExport) {
     btnExport.onclick = exportCurrentConfig;
@@ -5260,7 +5644,7 @@ function bindViewEvents() {
         }
         await Promise.all([
           fetch("./index.html", { cache: "reload" }).catch(() => {}),
-          fetch("./manifest.json?v=43", { cache: "reload" }).catch(() => {}),
+          fetch("./manifest.json?v=44", { cache: "reload" }).catch(() => {}),
           fetch("./sw.js", { cache: "reload" }).catch(() => {}),
           fetch("./css/laruche.css", { cache: "reload" }).catch(() => {}),
           fetch("./js/app.js", { cache: "reload" }).catch(() => {}),
@@ -5352,7 +5736,14 @@ async function init() {
   applyThemeAttr();
 
   if (isPinEnabled()) {
-    openPinScreen({ mode: "unlock" });
+    openPinScreen({
+      mode: "unlock",
+      onSuccess: () => {
+        if (getDataMode() !== "csv" && isApiConfigured()) {
+          maybeRunAutoSync();
+        }
+      },
+    });
   }
 
   let hiddenAt = 0;
@@ -5361,8 +5752,17 @@ async function init() {
       hiddenAt = Date.now();
       return;
     }
+    let relocked = false;
     if (isPinEnabled() && !isPinScreenOpen() && hiddenAt && Date.now() - hiddenAt > 60000) {
-      openPinScreen({ mode: "unlock" });
+      relocked = true;
+      openPinScreen({
+        mode: "unlock",
+        onSuccess: () => {
+          if (getDataMode() !== "csv" && isApiConfigured()) {
+            maybeRunAutoSync();
+          }
+        },
+      });
     }
     if (state._apiAwaitReturn && isApiConfigured()) {
       state._apiAwaitReturn = false;
@@ -5370,6 +5770,8 @@ async function init() {
       if (Array.isArray(conns) && conns.length) {
         toast("Connexions bancaires actualisées");
       }
+    } else if (!relocked && !isPinScreenOpen() && getDataMode() !== "csv" && isApiConfigured()) {
+      maybeRunAutoSync();
     }
   });
 
@@ -5443,7 +5845,11 @@ async function init() {
   updateInstallUI();
 
   if (getDataMode() !== "csv" && isApiConfigured()) {
-    refreshApiConnections(true);
+    refreshApiConnections(true).then((conns) => {
+      if (conns && !isPinScreenOpen()) {
+        maybeRunAutoSync(conns);
+      }
+    });
   }
 }
 

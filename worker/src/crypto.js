@@ -114,14 +114,15 @@ export async function importPrivateKey(pem) {
 }
 
 export async function signEnableBankingJWT(appId, privateKeyPem, ttlSeconds = 300) {
-  if (!appId) throw new Error("EB_APP_ID manquant.");
+  const cleanAppId = String(appId || "").trim();
+  if (!cleanAppId) throw new Error("EB_APP_ID manquant.");
   const key = await importPrivateKey(privateKeyPem);
   const now = Math.floor(Date.now() / 1000);
 
   const headerB64 = jsonToBase64Url({
     typ: "JWT",
     alg: "RS256",
-    kid: appId,
+    kid: cleanAppId,
   });
   const payloadB64 = jsonToBase64Url({
     iss: "enablebanking.com",

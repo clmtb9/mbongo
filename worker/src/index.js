@@ -109,7 +109,7 @@ function htmlPage({ ok = true, title, message, detail = "", appUrl }) {
 }
 
 function isAuthorized(request, env) {
-  const expected = env.API_TOKEN;
+  const expected = String(env.API_TOKEN || "").trim();
   if (!expected) return false;
   const auth = request.headers.get("Authorization") || "";
   const match = auth.match(/^Bearer\s+(.+)$/i);
@@ -581,6 +581,70 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
           );
         }
         throw err;
+      }
+    }
+
+    // GET / POST / DELETE /prefs-sync — sauvegarde chiffrée bout en bout (AES-GCM côté client)
+    if (path === "/prefs-sync") {
+      if (!env.MBONGO_KV) {
+        return jsonResponse(
+          { ok: false, errorCode: "KV_MISSING", message: "Binding MBONGO_KV manquant." },
+          500,
+          cors
+        );
+      }
+      const prefsKey = "prefs_sync:v1";
+
+      if (request.method === "GET") {
+        const envelope = await env.MBONGO_KV.get(prefsKey, "json");
+        return jsonResponse(
+          { ok: true, exists: Boolean(envelope), envelope: envelope || null },
+          200,
+          cors
+        );
+      }
+
+      if (request.method === "POST") {
+        const body = await request.json().catch(() => null);
+        const envObj = body?.envelope;
+        const valid =
+          envObj &&
+          typeof envObj === "object" &&
+          envObj.v === 1 &&
+          typeof envObj.alg === "string" &&
+          Number.isFinite(Number(envObj.iterations)) &&
+          typeof envObj.salt === "string" &&
+          envObj.salt.length > 0 &&
+          typeof envObj.iv === "string" &&
+          envObj.iv.length > 0 &&
+          typeof envObj.ciphertext === "string" &&
+          envObj.ciphertext.length > 0 &&
+          envObj.ciphertext.length <= 512000;
+
+        if (!valid) {
+          return jsonResponse(
+            { ok: false, errorCode: "BAD_REQUEST", message: "Enveloppe chiffrée invalide ou trop volumineuse." },
+            400,
+            cors
+          );
+        }
+
+        const record = {
+          v: 1,
+          alg: String(envObj.alg),
+          iterations: Number(envObj.iterations),
+          salt: envObj.salt,
+          iv: envObj.iv,
+          ciphertext: envObj.ciphertext,
+          updatedAt: new Date().toISOString(),
+        };
+        await env.MBONGO_KV.put(prefsKey, JSON.stringify(record));
+        return jsonResponse({ ok: true, updatedAt: record.updatedAt }, 200, cors);
+      }
+
+      if (request.method === "DELETE") {
+        await env.MBONGO_KV.delete(prefsKey);
+        return jsonResponse({ ok: true, deleted: true }, 200, cors);
       }
     }
 

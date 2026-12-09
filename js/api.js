@@ -579,3 +579,221 @@ export function applyMixedCsvApiCutoff(sources = []) {
     accountsWithRelay: Array.from(accountAgg.values()),
   };
 }
+
+export function shouldAutoSync(lastSyncAt, nowMs = Date.now(), thresholdHours = 6) {
+  if (!lastSyncAt) return true;
+  const parsedMs = Date.parse(String(lastSyncAt));
+  if (!Number.isFinite(parsedMs)) return true;
+  const thresholdMs = Math.max(0, Number(thresholdHours) || 6) * 3600 * 1000;
+  return nowMs - parsedMs >= thresholdMs;
+}
+
+export const SYNCABLE_PREF_KEYS = [
+  "accounts",
+  "aliases",
+  "budgets",
+  "corrections",
+  "deletedExpenseCats",
+  "deletedIncomeCats",
+  "incomeRules",
+  "recFlags",
+  "refunds",
+  "renamedDefaults",
+  "rules",
+  "tags",
+  "theme",
+  "tolPct",
+  "defaultImportAccount",
+];
+
+function cloneJson(val) {
+  return val === undefined ? undefined : JSON.parse(JSON.stringify(val));
+}
+
+export function extractSyncablePrefs(prefs = {}) {
+  const payload = { v: 1 };
+  for (const key of SYNCABLE_PREF_KEYS) {
+    if (prefs && prefs[key] !== undefined) {
+      payload[key] = cloneJson(prefs[key]);
+    }
+  }
+  const cfg = prefs?.apiConfig || {};
+  payload.apiSettings = {
+    accountNames: cloneJson(cfg.accountNames && typeof cfg.accountNames === "object" ? cfg.accountNames : {}),
+    ignoredAccounts: Array.isArray(cfg.ignoredAccounts) ? [...cfg.ignoredAccounts] : [],
+    autoSyncOnOpen: cfg.autoSyncOnOpen !== false,
+  };
+  return payload;
+}
+
+export function mergeSyncedPrefs(localPrefs = {}, remotePayload = {}) {
+  const next = { ...(localPrefs || {}) };
+  if (remotePayload && typeof remotePayload === "object") {
+    for (const key of SYNCABLE_PREF_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(remotePayload, key) && remotePayload[key] !== undefined) {
+        next[key] = cloneJson(remotePayload[key]);
+      }
+    }
+    if (remotePayload.apiSettings && typeof remotePayload.apiSettings === "object") {
+      const localApi = next.apiConfig && typeof next.apiConfig === "object" ? next.apiConfig : {};
+      const rApi = remotePayload.apiSettings;
+      next.apiConfig = {
+        ...localApi,
+        accountNames:
+          rApi.accountNames && typeof rApi.accountNames === "object"
+            ? cloneJson(rApi.accountNames)
+            : cloneJson(localApi.accountNames || {}),
+        ignoredAccounts: Array.isArray(rApi.ignoredAccounts)
+          ? [...rApi.ignoredAccounts]
+          : Array.isArray(localApi.ignoredAccounts)
+          ? [...localApi.ignoredAccounts]
+          : [],
+        autoSyncOnOpen:
+          typeof rApi.autoSyncOnOpen === "boolean"
+            ? rApi.autoSyncOnOpen
+            : localApi.autoSyncOnOpen !== false,
+      };
+    }
+  }
+  return next;
+}
+
+function bytesToB64(bytes) {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function b64ToBytes(b64) {
+  const bin = atob(String(b64 || "").trim());
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+async function derivePrefsAesKey(secretToken, saltBytes, iterations, usages) {
+  const clean = String(secretToken || "").trim();
+  if (!clean) {
+    throw new ApiClientError("Jeton secret (API_TOKEN) manquant.", { code: "MISSING_TOKEN" });
+  }
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    throw new ApiClientError("Web Crypto API indisponible sur cet appareil.", { code: "NO_WEBCRYPTO" });
+  }
+  const baseKey = await subtle.importKey(
+    "raw",
+    new TextEncoder().encode(`mbongo-prefs-e2ee-v1:${clean}`),
+    "PBKDF2",
+    false,
+    ["deriveKey"]
+  );
+  return subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      salt: saltBytes,
+      iterations,
+      hash: "SHA-256",
+    },
+    baseKey,
+    { name: "AES-GCM", length: 256 },
+    false,
+    usages
+  );
+}
+
+export async function encryptPrefsEnvelope(syncablePrefs, secretToken, iterations = 120000) {
+  const rand = globalThis.crypto;
+  if (!rand?.getRandomValues || !rand?.subtle) {
+    throw new ApiClientError("Web Crypto API indisponible.", { code: "NO_WEBCRYPTO" });
+  }
+  const salt = rand.getRandomValues(new Uint8Array(16));
+  const iv = rand.getRandomValues(new Uint8Array(12));
+  const key = await derivePrefsAesKey(secretToken, salt, iterations, ["encrypt"]);
+  const plainBytes = new TextEncoder().encode(JSON.stringify(syncablePrefs || {}));
+  const cipherBuf = await rand.subtle.encrypt({ name: "AES-GCM", iv }, key, plainBytes);
+  return {
+    v: 1,
+    alg: "PBKDF2-SHA256+AES-256-GCM",
+    iterations,
+    salt: bytesToB64(salt),
+    iv: bytesToB64(iv),
+    ciphertext: bytesToB64(new Uint8Array(cipherBuf)),
+  };
+}
+
+export async function decryptPrefsEnvelope(envelope, secretToken) {
+  if (
+    !envelope ||
+    typeof envelope !== "object" ||
+    envelope.v !== 1 ||
+    !envelope.salt ||
+    !envelope.iv ||
+    !envelope.ciphertext
+  ) {
+    throw new ApiClientError("Format de sauvegarde chiffrée invalide.", { code: "INVALID_ENVELOPE" });
+  }
+  const salt = b64ToBytes(envelope.salt);
+  const iv = b64ToBytes(envelope.iv);
+  const cipherBytes = b64ToBytes(envelope.ciphertext);
+  const iterations = Math.max(1000, Number(envelope.iterations) || 120000);
+  const key = await derivePrefsAesKey(secretToken, salt, iterations, ["decrypt"]);
+  try {
+    const plainBuf = await globalThis.crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, cipherBytes);
+    const jsonText = new TextDecoder().decode(plainBuf);
+    return JSON.parse(jsonText);
+  } catch {
+    throw new ApiClientError(
+      "Impossible de déchiffrer les réglages (vérifiez que API_TOKEN est identique sur vos appareils).",
+      { code: "DECRYPT_FAILED" }
+    );
+  }
+}
+
+export async function pushEncryptedPrefs(apiConfig, prefs, fetchImpl = fetch) {
+  const payload = extractSyncablePrefs(prefs);
+  const envelope = await encryptPrefsEnvelope(payload, apiConfig?.token);
+  try {
+    return await apiRequest(apiConfig, "/prefs-sync", {
+      method: "POST",
+      body: { envelope },
+      fetchImpl,
+    });
+  } catch (err) {
+    if (err.status === 404 || err.code === "NOT_FOUND") {
+      throw new ApiClientError(
+        "Route /prefs-sync absente : mettez à jour votre Worker Cloudflare (git pull + npx wrangler deploy).",
+        { status: 404, code: "WORKER_UPDATE_REQUIRED" }
+      );
+    }
+    throw err;
+  }
+}
+
+export async function pullEncryptedPrefs(apiConfig, fetchImpl = fetch) {
+  let res;
+  try {
+    res = await apiRequest(apiConfig, "/prefs-sync", { method: "GET", fetchImpl });
+  } catch (err) {
+    if (err.status === 404 || err.code === "NOT_FOUND") {
+      throw new ApiClientError(
+        "Route /prefs-sync absente : mettez à jour votre Worker Cloudflare (git pull + npx wrangler deploy).",
+        { status: 404, code: "WORKER_UPDATE_REQUIRED" }
+      );
+    }
+    throw err;
+  }
+  if (!res.exists || !res.envelope) {
+    return { exists: false, prefs: null, updatedAt: null };
+  }
+  const decrypted = await decryptPrefsEnvelope(res.envelope, apiConfig?.token);
+  return {
+    exists: true,
+    prefs: decrypted,
+    updatedAt: res.envelope.updatedAt || null,
+  };
+}

@@ -480,4 +480,81 @@ test("worker HTTP flow: auth, CORS, health, connect -> callback, renewal, sync p
     )
   ).json();
   assert.equal(connsEmpty.connections.length, 0);
+
+  // 11. /prefs-sync E2EE KV endpoints (auth, empty GET, validation, POST/GET/DELETE)
+  const prefsUnauth = await handleRequest(
+    new Request("https://proxy.workers.dev/prefs-sync"),
+    env,
+    mockFetch
+  );
+  assert.equal(prefsUnauth.status, 401);
+
+  const prefsInitRes = await handleRequest(
+    new Request("https://proxy.workers.dev/prefs-sync", { headers: authHeaders }),
+    env,
+    mockFetch
+  );
+  assert.equal(prefsInitRes.status, 200);
+  assert.deepEqual(await prefsInitRes.json(), { ok: true, exists: false, envelope: null });
+
+  const prefsBadRes = await handleRequest(
+    new Request("https://proxy.workers.dev/prefs-sync", {
+      method: "POST",
+      headers: { ...authHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ envelope: { v: 1 } }),
+    }),
+    env,
+    mockFetch
+  );
+  assert.equal(prefsBadRes.status, 400);
+
+  const sampleEnvelope = {
+    v: 1,
+    alg: "PBKDF2-SHA256+AES-256-GCM",
+    iterations: 120000,
+    salt: "c2FsdA==",
+    iv: "aXYxMjM0NTY3ODkw",
+    ciphertext: "ZW5jcnlwdGVk",
+  };
+  const prefsSaveRes = await handleRequest(
+    new Request("https://proxy.workers.dev/prefs-sync", {
+      method: "POST",
+      headers: { ...authHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ envelope: sampleEnvelope }),
+    }),
+    env,
+    mockFetch
+  );
+  assert.equal(prefsSaveRes.status, 200);
+  const prefsSaveJson = await prefsSaveRes.json();
+  assert.equal(prefsSaveJson.ok, true);
+  assert.ok(prefsSaveJson.updatedAt);
+
+  const prefsGetRes = await handleRequest(
+    new Request("https://proxy.workers.dev/prefs-sync", { headers: authHeaders }),
+    env,
+    mockFetch
+  );
+  const prefsGetJson = await prefsGetRes.json();
+  assert.equal(prefsGetJson.exists, true);
+  assert.equal(prefsGetJson.envelope.ciphertext, sampleEnvelope.ciphertext);
+  assert.ok(prefsGetJson.envelope.updatedAt);
+
+  const prefsDelRes = await handleRequest(
+    new Request("https://proxy.workers.dev/prefs-sync", {
+      method: "DELETE",
+      headers: authHeaders,
+    }),
+    env,
+    mockFetch
+  );
+  assert.equal(prefsDelRes.status, 200);
+  const prefsAfterDel = await (
+    await handleRequest(
+      new Request("https://proxy.workers.dev/prefs-sync", { headers: authHeaders }),
+      env,
+      mockFetch
+    )
+  ).json();
+  assert.equal(prefsAfterDel.exists, false);
 });

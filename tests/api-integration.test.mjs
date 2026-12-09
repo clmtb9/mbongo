@@ -6,14 +6,27 @@ import {
   buildApiSourceRecord,
   buildDefaultApiAccountName,
   computeSyncDateFrom,
+  decryptPrefsEnvelope,
   disambiguateApiSources,
+  encryptPrefsEnvelope,
   extractAccountSuffix,
+  extractSyncablePrefs,
   mergeBookedRows,
+  mergeSyncedPrefs,
   normalizeWorkerUrl,
+  pullEncryptedPrefs,
+  pushEncryptedPrefs,
   reconcilePendingRows,
+  shouldAutoSync,
   syncAccountAllPages,
 } from "../js/api.js";
-import { buildDataset, computeSummary } from "../js/engine.js";
+import {
+  buildDataset,
+  computeSummary,
+  deleteMerchantAlias,
+  resolveMerchantAlias,
+  setMerchantAlias,
+} from "../js/engine.js";
 
 test("normalizeWorkerUrl enforces HTTPS (except localhost)", () => {
   assert.equal(
@@ -350,4 +363,150 @@ test("applyMixedCsvApiCutoff relays CSV->API on folded matching account with ±2
   });
   assert.equal(res.accountsWithRelay.length, 1);
   assert.equal(res.accountsWithRelay[0].totalDropped, 3);
+});
+
+test("merchant aliases rename bank labels, match longest/exact pattern, preserve tx.id & rawLabel, and feed rules", () => {
+  const prefs = {};
+  const bad = setMerchantAlias(prefs, "", "Amazon");
+  assert.equal(bad.ok, false);
+
+  assert.equal(setMerchantAlias(prefs, "amzn", "Amz").ok, true);
+  assert.equal(setMerchantAlias(prefs, "amzn mktp", "Amazon Prime").ok, true);
+  assert.equal(setMerchantAlias(prefs, "carrefour city", "Carrefour").ok, true);
+
+  const exactRes = resolveMerchantAlias("CARREFOUR CITY", "carrefour city", prefs);
+  assert.deepEqual(exactRes, { pattern: "carrefour city", name: "Carrefour" });
+
+  const longestSub = resolveMerchantAlias("CB*AMZN MKTP FR*7X9K2", "cb amzn mktp fr", prefs);
+  assert.deepEqual(longestSub, { pattern: "amzn mktp", name: "Amazon Prime" });
+
+  const baseSources = [
+    {
+      id: "src-1",
+      kind: "api",
+      name: "N26",
+      account: "N26",
+      rows: [
+        { date: "2026-12-05", label: "CB*AMZN MKTP FR*7X9K2", amount: -6.99, ref: "" },
+      ],
+      pendingRows: [],
+    },
+  ];
+  const dsWithoutAlias = buildDataset(baseSources, {});
+  const dsWithAlias = buildDataset(baseSources, prefs);
+
+  assert.equal(dsWithAlias.txs[0].id, dsWithoutAlias.txs[0].id, "tx.id must stay identical");
+  assert.equal(dsWithAlias.txs[0].label, "Amazon Prime");
+  assert.equal(dsWithAlias.txs[0].rawLabel, "CB*AMZN MKTP FR*7X9K2");
+  assert.equal(dsWithAlias.txs[0].aliasPattern, "amzn mktp");
+  assert.equal(dsWithAlias.txs[0].category, "Abonnements/High-Tech");
+
+  assert.equal(deleteMerchantAlias(prefs, "amzn mktp"), true);
+  assert.equal(deleteMerchantAlias(prefs, "amzn"), true);
+  const afterDelete = buildDataset(baseSources, prefs);
+  assert.equal(afterDelete.txs[0].label, "CB*AMZN MKTP FR*7X9K2");
+  assert.equal(afterDelete.txs[0].aliasPattern, "");
+});
+
+test("shouldAutoSync enforces 6h default threshold safely", () => {
+  const now = Date.parse("2026-12-09T12:00:00Z");
+  assert.equal(shouldAutoSync(null, now, 6), true);
+  assert.equal(shouldAutoSync("not-a-date", now, 6), true);
+  assert.equal(shouldAutoSync("2026-12-09T10:00:00Z", now, 6), false); // 2h ago
+  assert.equal(shouldAutoSync("2026-12-09T06:00:00Z", now, 6), true); // exactly 6h ago
+  assert.equal(shouldAutoSync("2026-12-08T18:00:00Z", now, 6), true); // 18h ago
+});
+
+test("E2EE prefs sync encrypts/decrypts via AES-GCM, protects local secrets, and handles 404", async () => {
+  const sourcePrefs = {
+    pinHash: "secret-pin-hash-pc",
+    pinSalt: "secret-pin-salt-pc",
+    private: true,
+    dataMode: "mixed",
+    ignoredCsvSources: ["csv-pc-only"],
+    aliases: { "amzn mktp": "Amazon" },
+    rules: { Alimentation: ["picard"] },
+    budgets: { Alimentation: 450 },
+    apiConfig: {
+      workerUrl: "https://pc-worker.workers.dev",
+      token: "shared-api-token-123",
+      lastSyncAt: "2026-12-09T11:00:00Z",
+      accountNames: { "st-n26-1": "N26 Espaces Vacances" },
+      ignoredAccounts: ["st-n26-3"],
+      autoSyncOnOpen: false,
+    },
+  };
+
+  const syncable = extractSyncablePrefs(sourcePrefs);
+  assert.equal("pinHash" in syncable, false);
+  assert.equal("pinSalt" in syncable, false);
+  assert.equal("private" in syncable, false);
+  assert.equal("dataMode" in syncable, false);
+  assert.equal("ignoredCsvSources" in syncable, false);
+  assert.equal("workerUrl" in (syncable.apiSettings || {}), false);
+  assert.equal("token" in (syncable.apiSettings || {}), false);
+
+  const envelope = await encryptPrefsEnvelope(syncable, "shared-api-token-123", 5000);
+  assert.equal(envelope.v, 1);
+  assert.ok(!envelope.ciphertext.includes("Amazon"));
+  assert.ok(!envelope.ciphertext.includes("picard"));
+
+  await assert.rejects(
+    () => decryptPrefsEnvelope(envelope, "wrong-token"),
+    (err) => err.code === "DECRYPT_FAILED"
+  );
+
+  const decrypted = await decryptPrefsEnvelope(envelope, "shared-api-token-123");
+  assert.deepEqual(decrypted, syncable);
+
+  const phoneLocalPrefs = {
+    pinHash: "mobile-pin-hash",
+    pinSalt: "mobile-pin-salt",
+    private: false,
+    dataMode: "api",
+    ignoredCsvSources: ["csv-mobile-only"],
+    apiConfig: {
+      workerUrl: "https://mobile-worker.workers.dev",
+      token: "shared-api-token-123",
+      lastSyncAt: "2026-12-09T09:00:00Z",
+      accountNames: {},
+      ignoredAccounts: [],
+      autoSyncOnOpen: true,
+    },
+  };
+
+  const merged = mergeSyncedPrefs(phoneLocalPrefs, decrypted);
+  assert.equal(merged.pinHash, "mobile-pin-hash");
+  assert.equal(merged.pinSalt, "mobile-pin-salt");
+  assert.equal(merged.private, false);
+  assert.equal(merged.dataMode, "api");
+  assert.deepEqual(merged.ignoredCsvSources, ["csv-mobile-only"]);
+  assert.equal(merged.apiConfig.workerUrl, "https://mobile-worker.workers.dev");
+  assert.equal(merged.apiConfig.lastSyncAt, "2026-12-09T09:00:00Z");
+
+  assert.deepEqual(merged.aliases, { "amzn mktp": "Amazon" });
+  assert.deepEqual(merged.budgets, { Alimentation: 450 });
+  assert.deepEqual(merged.apiConfig.accountNames, { "st-n26-1": "N26 Espaces Vacances" });
+  assert.deepEqual(merged.apiConfig.ignoredAccounts, ["st-n26-3"]);
+  assert.equal(merged.apiConfig.autoSyncOnOpen, false);
+
+  const mock404 = async () =>
+    new Response(JSON.stringify({ ok: false, errorCode: "NOT_FOUND" }), { status: 404 });
+  await assert.rejects(
+    () =>
+      pullEncryptedPrefs(
+        { workerUrl: "https://proxy.workers.dev", token: "shared-api-token-123" },
+        mock404
+      ),
+    (err) => err.code === "WORKER_UPDATE_REQUIRED"
+  );
+  await assert.rejects(
+    () =>
+      pushEncryptedPrefs(
+        { workerUrl: "https://proxy.workers.dev", token: "shared-api-token-123" },
+        sourcePrefs,
+        mock404
+      ),
+    (err) => err.code === "WORKER_UPDATE_REQUIRED"
+  );
 });

@@ -386,7 +386,62 @@ function makeTxId(row, idx) {
   return `tx:${row.date}|${row.amount.toFixed(2)}|${normalizeLabel(row.label)}|${idx}`;
 }
 
-function categorizeRow(norm, amount, bankCat, tid, prefs) {
+export function resolveMerchantAlias(rawLabel, norm, prefs = {}) {
+  const aliases = prefs?.aliases;
+  if (!aliases || typeof aliases !== "object") return null;
+
+  const normClean = String(norm || "").trim();
+  const foldedRaw = foldText(rawLabel || "").replace(/\s+/g, " ").trim();
+
+  let exactMatch = null;
+  let bestExactLen = -1;
+  let bestSubMatch = null;
+  let bestSubLen = -1;
+
+  for (const [rawPat, rawTarget] of Object.entries(aliases)) {
+    const name = String(rawTarget || "").trim();
+    const pat = foldText(rawPat).replace(/\s+/g, " ").trim();
+    if (!pat || !name) continue;
+
+    if (pat === normClean || (foldedRaw && pat === foldedRaw)) {
+      if (!exactMatch || pat.length > bestExactLen) {
+        exactMatch = { pattern: rawPat, name };
+        bestExactLen = pat.length;
+      }
+      continue;
+    }
+
+    if ((normClean && normClean.includes(pat)) || (foldedRaw && foldedRaw.includes(pat))) {
+      if (!exactMatch && pat.length > bestSubLen) {
+        bestSubMatch = { pattern: rawPat, name };
+        bestSubLen = pat.length;
+      }
+    }
+  }
+
+  return exactMatch || bestSubMatch;
+}
+
+export function setMerchantAlias(prefs, rawPattern, rawName) {
+  const pattern = foldText(rawPattern).replace(/\s+/g, " ").trim();
+  const name = String(rawName || "").trim().replace(/\s+/g, " ");
+  if (!pattern) return { ok: false, error: "Saisissez le texte d'origine à remplacer." };
+  if (!name) return { ok: false, error: "Saisissez le nom d'affichage du marchand." };
+  prefs.aliases = {
+    ...(prefs.aliases || {}),
+    [pattern]: name,
+  };
+  return { ok: true, pattern, name };
+}
+
+export function deleteMerchantAlias(prefs, pattern) {
+  if (!prefs?.aliases || typeof prefs.aliases !== "object") return false;
+  if (!Object.prototype.hasOwnProperty.call(prefs.aliases, pattern)) return false;
+  delete prefs.aliases[pattern];
+  return true;
+}
+
+function categorizeRow(norm, amount, bankCat, tid, prefs, aliasName = "") {
   const corrections = prefs.corrections || {};
   if (corrections[tid]) return { category: corrections[tid], catReason: "Correction manuelle (cette opération)" };
   if (corrections[norm]) return { category: corrections[norm], catReason: "Correction manuelle (libellé)" };
@@ -397,6 +452,15 @@ function categorizeRow(norm, amount, bankCat, tid, prefs) {
     const matched = keywords.find((kw) => kw && norm.includes(foldText(kw)));
     if (matched) {
       return { category: cat, catReason: `Règle « ${matched} »` };
+    }
+  }
+  if (aliasName) {
+    const foldedAlias = foldText(aliasName);
+    for (const [cat, keywords] of Object.entries(rules)) {
+      const matched = keywords.find((kw) => kw && foldedAlias.includes(foldText(kw)));
+      if (matched) {
+        return { category: cat, catReason: `Règle via alias « ${matched} »` };
+      }
     }
   }
   if (bankCat) {
@@ -433,7 +497,16 @@ export function buildDataset(sources, prefs) {
       if (!r.ref && seen.has(tid)) continue;
       seen.add(tid);
 
-      const { category, catReason } = categorizeRow(norm, r.amount, r.bankCat, tid, prefs);
+      const alias = resolveMerchantAlias(r.label, norm, prefs);
+      const displayLabel = alias ? alias.name : r.label;
+      const { category, catReason } = categorizeRow(
+        norm,
+        r.amount,
+        r.bankCat,
+        tid,
+        prefs,
+        alias ? alias.name : ""
+      );
       const tags = (prefs.tags && (prefs.tags[tid] || prefs.tags[norm])) || [];
       const refundCat = r.amount > 0 && prefs.refunds ? (prefs.refunds[tid] || prefs.refunds[norm] || "") : "";
       const month = r.date.slice(0, 7);
@@ -441,7 +514,9 @@ export function buildDataset(sources, prefs) {
         id: tid,
         date: r.date,
         month,
-        label: r.label,
+        label: displayLabel,
+        rawLabel: r.label,
+        aliasPattern: alias ? alias.pattern : "",
         norm,
         amount: r.amount,
         flow: r.amount < 0 ? "exp" : "inc",
