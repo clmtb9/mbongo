@@ -456,12 +456,46 @@ export function buildDataset(sources, prefs) {
         sourceId: src.id,
         account: r.account || src.account || "Compte principal",
         isManual: !!src.isManual,
+        internalTransfer: false,
+        transferPeerAccount: "",
         recurring: false,
       });
     }
   }
 
   txs.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+
+  // Détection automatique des virements internes entre comptes distincts (même montant à ±2 jours)
+  const distinctAccounts = new Set(txs.map((t) => t.account));
+  if (distinctAccounts.size >= 2) {
+    const incPool = txs.filter((t) => t.flow === "inc");
+    const usedIncIds = new Set();
+    for (const exp of txs) {
+      if (exp.flow !== "exp") continue;
+      const absExp = Math.abs(exp.amount);
+      if (absExp <= 0) continue;
+      const expMs = new Date(exp.date + "T00:00:00").getTime();
+      let bestInc = null;
+      let bestGap = Infinity;
+      for (const inc of incPool) {
+        if (usedIncIds.has(inc.id)) continue;
+        if (inc.account === exp.account) continue;
+        if (Math.abs(inc.amount - absExp) > 0.01) continue;
+        const gapDays = Math.abs(Math.round((new Date(inc.date + "T00:00:00").getTime() - expMs) / 86400000));
+        if (gapDays <= 2 && gapDays < bestGap) {
+          bestGap = gapDays;
+          bestInc = inc;
+        }
+      }
+      if (bestInc) {
+        usedIncIds.add(bestInc.id);
+        exp.internalTransfer = true;
+        exp.transferPeerAccount = bestInc.account;
+        bestInc.internalTransfer = true;
+        bestInc.transferPeerAccount = exp.account;
+      }
+    }
+  }
 
 const FREQUENCIES = [
   [10, "Hebdomadaire", 52],
@@ -508,7 +542,7 @@ function addDaysISO(isoDate, days) {
   const tol = (prefs.tolPct ?? 5) / 100;
   const EPS = 0.005;
 
-  const expTxs = txs.filter((t) => t.flow === "exp");
+  const expTxs = txs.filter((t) => t.flow === "exp" && !t.internalTransfer);
   const sortedForCluster = [...expTxs].sort((a, b) =>
     a.norm < b.norm ? -1 : a.norm > b.norm ? 1 : Math.abs(a.amount) - Math.abs(b.amount)
   );
@@ -671,7 +705,7 @@ function detectPriceIncreases(subscriptions) {
 }
 
 export function detectUnusualExpenses(txs, selectedMonth, stdMult = 2, prefs = {}) {
-  const expAll = txs.filter((t) => t.flow === "exp" && !isSavingsCategory(t.category, prefs));
+  const expAll = txs.filter((t) => t.flow === "exp" && !t.internalTransfer && !isSavingsCategory(t.category, prefs));
   const stats = new Map();
   for (const t of expAll) {
     if (!stats.has(t.category)) stats.set(t.category, []);
@@ -706,8 +740,8 @@ export function computeForecast(txs, subscriptions, month, prefs = {}) {
   const elapsed = Math.max(1, maxDay);
   const remaining = Math.max(0, daysInMonth - elapsed);
 
-  const exp = monthTxs.filter((t) => t.flow === "exp" && !isSavingsCategory(t.category, prefs));
-  const inc = monthTxs.filter((t) => t.flow === "inc");
+  const exp = monthTxs.filter((t) => t.flow === "exp" && !t.internalTransfer && !isSavingsCategory(t.category, prefs));
+  const inc = monthTxs.filter((t) => t.flow === "inc" && !t.internalTransfer);
   const totalInc = inc.reduce((s, t) => s + t.amount, 0);
 
   const paidNorms = new Set(exp.filter((t) => t.recurring).map((t) => t.norm));
@@ -738,9 +772,9 @@ export function computeForecast(txs, subscriptions, month, prefs = {}) {
 
 export function computeSummary(txs, selectedMonth, prefs = {}) {
   const scoped = selectedMonth === "ALL" ? txs : txs.filter((t) => t.month === selectedMonth);
-  const exp = scoped.filter((t) => t.flow === "exp" && !isSavingsCategory(t.category, prefs));
-  const refunds = scoped.filter((t) => t.flow === "inc" && t.refundCat);
-  const inc = scoped.filter((t) => t.flow === "inc" && !t.refundCat);
+  const exp = scoped.filter((t) => t.flow === "exp" && !t.internalTransfer && !isSavingsCategory(t.category, prefs));
+  const refunds = scoped.filter((t) => t.flow === "inc" && !t.internalTransfer && t.refundCat);
+  const inc = scoped.filter((t) => t.flow === "inc" && !t.internalTransfer && !t.refundCat);
 
   const refundByCat = new Map();
   let refundsTotal = 0;
@@ -796,6 +830,7 @@ export function monthlySeries(txs, prefs = {}) {
   const map = new Map();
   for (const t of txs) {
     if (!map.has(t.month)) map.set(t.month, { month: t.month, exp: 0, inc: 0 });
+    if (t.internalTransfer) continue;
     const row = map.get(t.month);
     if (t.flow === "exp" && !isSavingsCategory(t.category, prefs)) {
       row.exp += Math.abs(t.amount);
@@ -812,7 +847,7 @@ export function categoryMonthlySeries(txs, category) {
   const months = Array.from(new Set(txs.map((t) => t.month))).sort().slice(-6);
   const map = new Map(months.map((m) => [m, 0]));
   for (const t of txs) {
-    if (!map.has(t.month)) continue;
+    if (!map.has(t.month) || t.internalTransfer) continue;
     if (t.category === category) {
       map.set(t.month, map.get(t.month) + Math.abs(t.amount));
     } else if (t.flow === "inc" && t.refundCat === category) {

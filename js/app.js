@@ -432,10 +432,42 @@ const state = {
   calMonth: null,
   calSelectedDate: null,
   catChartMonth: null,
+  monthlyChartMonth: null,
   simInclHousing: false,
   simChecked: new Set(),
   catMgrFlow: "exp",
 };
+
+function clonePrefs() {
+  return JSON.parse(JSON.stringify(state.prefs || {}));
+}
+
+function isModalOpen() {
+  return !!document.getElementById("modal-backdrop")?.classList.contains("open");
+}
+
+function hasActiveMode() {
+  if (isModalOpen()) return true;
+  if (state.batchMode) return true;
+  if (state.tab === "txs" && (state.categoryFilter !== "ALL" || state.searchQuery || state.flowFilter !== "ALL")) {
+    return true;
+  }
+  if (state.tab === "subs" && (state.calSelectedDate || state.subsSubTab !== "list")) {
+    return true;
+  }
+  if (state.tab !== "overview") return true;
+  return false;
+}
+
+function ensureBackTrap() {
+  if (hasActiveMode() && !window.history.state?.mbongoTrap) {
+    try {
+      window.history.pushState({ mbongoTrap: true }, "");
+    } catch {
+      // ignore restricted history environments
+    }
+  }
+}
 
 function esc(str) {
   return String(str ?? "")
@@ -449,6 +481,7 @@ function openModal() {
   document.getElementById("modal-backdrop").classList.add("open");
   document.documentElement.classList.add("modal-open");
   document.body.classList.add("modal-open");
+  ensureBackTrap();
 }
 
 function closeModal() {
@@ -457,12 +490,25 @@ function closeModal() {
   document.body.classList.remove("modal-open");
 }
 
-function toast(msg) {
+function toast(msg, undoFn = null) {
   const el = document.getElementById("toast");
-  el.textContent = msg;
-  el.classList.add("show");
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => el.classList.remove("show"), 2600);
+  if (typeof undoFn === "function") {
+    el.innerHTML = `<span>${esc(msg)}</span><button type="button" class="lr-toast-undo" id="toast-undo-btn">Annuler</button>`;
+    const undoBtn = document.getElementById("toast-undo-btn");
+    if (undoBtn) {
+      undoBtn.onclick = async () => {
+        clearTimeout(toast._t);
+        el.classList.remove("show");
+        await undoFn();
+        toast("Action annulée");
+      };
+    }
+  } else {
+    el.textContent = msg;
+  }
+  el.classList.add("show");
+  toast._t = setTimeout(() => el.classList.remove("show"), undoFn ? 5200 : 2600);
 }
 
 function applyThemeAttr() {
@@ -472,11 +518,7 @@ function applyThemeAttr() {
   } else {
     document.documentElement.removeAttribute("data-theme");
   }
-  const btn = document.getElementById("btn-theme");
   const isLight = t === "light" || (t === "auto" && window.matchMedia("(prefers-color-scheme: light)").matches);
-  btn.innerHTML = isLight ? ICONS.moon : ICONS.sun;
-  btn.title = `Thème : ${t === "auto" ? "Auto" : t === "light" ? "Clair" : "Sombre"}`;
-
   const fav = document.getElementById("app-favicon");
   if (fav) {
     fav.href = isLight ? "./icons/icon-light-48x48.png" : "./icons/icon-dark-48x48.png";
@@ -677,27 +719,49 @@ function renderAccountBar() {
 function renderMonthlySVG(series, isPriv) {
   if (!series.length) return "";
   const maxVal = Math.max(1, ...series.flatMap((d) => [d.inc, d.exp]));
+  const activeMonth =
+    (state.monthlyChartMonth && series.some((d) => d.month === state.monthlyChartMonth) && state.monthlyChartMonth) ||
+    (state.selectedMonth !== "ALL" && series.some((d) => d.month === state.selectedMonth) && state.selectedMonth) ||
+    series[series.length - 1].month;
+  const active = series.find((d) => d.month === activeMonth) || series[series.length - 1];
+  const bal = active.inc - active.exp;
+
   return `
     <div class="lr-card">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
         <small>Revenus vs Dépenses (${series.length} derniers mois)</small>
         <small><span class="ok">●</span> Entrées &nbsp; <span class="bad">●</span> Sorties</small>
       </div>
-      <div style="display:grid;grid-template-columns:repeat(${series.length},1fr);gap:8px;align-items:end;height:110px;">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+        <strong style="font-size:0.88rem;">${esc(fmtMonthLabel(active.month))}</strong>
+        <small class="tnum" style="color:var(--text);font-weight:600;">
+          <span class="ok">+${esc(fmtAmount(active.inc, isPriv))}</span> ·
+          <span class="bad">−${esc(fmtAmount(active.exp, isPriv))}</span> ·
+          Solde <span class="${bal >= 0 ? "ok" : "bad"}">${esc(fmtAmount(bal, isPriv, true))}</span>
+        </small>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(${series.length},1fr);gap:6px;align-items:end;height:112px;">
         ${series
           .map((d) => {
-            const hInc = Math.round((d.inc / maxVal) * 82);
-            const hExp = Math.round((d.exp / maxVal) * 82);
+            const hInc = d.inc > 0 ? Math.max(3, Math.round((d.inc / maxVal) * 82)) : 2;
+            const hExp = d.exp > 0 ? Math.max(3, Math.round((d.exp / maxVal) * 82)) : 2;
+            const isSel = activeMonth === d.month;
             return `
-              <div style="display:flex;flex-direction:column;align-items:center;gap:4px;height:100%;justify-content:flex-end;" title="${esc(
+              <button type="button" data-monthly-chart-month="${esc(d.month)}" style="background:${
+                isSel ? "var(--card-hover)" : "transparent"
+              };border:1px solid ${
+                isSel ? "var(--line)" : "transparent"
+              };border-radius:10px;padding:4px 2px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:4px;height:100%;justify-content:flex-end;font-family:inherit;transition:background-color 0.12s ease;" title="${esc(
                 fmtMonthLabel(d.month)
               )} : ${isPriv ? "•••" : fmtAmount(d.inc)} / ${isPriv ? "•••" : fmtAmount(-d.exp)}">
                 <div style="display:flex;align-items:flex-end;gap:3px;height:84px;">
-                  <div style="width:10px;height:${hInc}px;background:var(--ok);border-radius:4px;"></div>
-                  <div style="width:10px;height:${hExp}px;background:var(--bad);border-radius:4px;"></div>
+                  <div style="width:10px;height:${hInc}px;background:var(--ok);border-radius:4px;opacity:${isSel ? 1 : 0.72};"></div>
+                  <div style="width:10px;height:${hExp}px;background:var(--bad);border-radius:4px;opacity:${isSel ? 1 : 0.72};"></div>
                 </div>
-                <small style="font-size:0.72rem;">${esc(fmtMonthLabel(d.month).split(" ")[0])}</small>
-              </div>
+                <small style="font-size:0.72rem;${isSel ? "color:var(--text);font-weight:700;" : ""}">${esc(
+                  fmtMonthLabel(d.month).split(" ")[0]
+                )}</small>
+              </button>
             `;
           })
           .join("")}
@@ -1079,7 +1143,11 @@ function renderTransactions() {
                     }
                     <div style="min-width:0;">
                       <div class="item-title">${esc(t.label)}</div>
-                      <small>${esc(t.date.split("-").reverse().join("/"))} · ${esc(t.category)}${
+                      <small>${esc(t.date.split("-").reverse().join("/"))} · ${
+                    t.internalTransfer
+                      ? `Virement interne${t.transferPeerAccount ? ` ↔ ${esc(t.transferPeerAccount)}` : ""}`
+                      : esc(t.category)
+                  }${
                     t.recurring ? " · Récurrent" : ""
                   }${t.isManual ? " · Manuel" : ""}${
                     (state.dataset.allAccounts || []).length > 1 ? ` · ${esc(t.account)}` : ""
@@ -1638,7 +1706,7 @@ function renderSettings() {
           : `<small style="text-align:center;display:block;">Pour installer : Chrome Android → menu ⋮ → « Ajouter à l'écran d'accueil » → « Installer » (iOS : Partager → Sur l'écran d'accueil)</small>`
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v35</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v36</small>
     </section>
   `;
 }
@@ -1728,6 +1796,7 @@ function openDeleteCatModal(flow, catName) {
 
   document.getElementById("del-cat-cancel").onclick = closeModal;
   document.getElementById("del-cat-confirm").onclick = () => {
+    const prevPrefs = clonePrefs();
     const target = document.getElementById("del-cat-target").value;
     const res = deleteCategory(state.prefs, flow, catName, target, state.dataset.txs);
     if (!res.ok) {
@@ -1740,7 +1809,11 @@ function openDeleteCatModal(flow, catName) {
     state._catsOpen = true;
     closeModal();
     rebuild();
-    toast(`Catégorie « ${catName} » supprimée`);
+    toast(`Catégorie « ${catName} » supprimée`, () => {
+      state.prefs = prevPrefs;
+      savePrefs(state.prefs);
+      rebuild();
+    });
   };
 }
 
@@ -1805,6 +1878,7 @@ function openTxModal(tx) {
     return `
       <span class="lr-badge ${t.flow === "inc" || t.recurring ? "ok" : ""}">${esc(tType)}</span>
       <span class="lr-badge">${esc(tNature)}</span>
+      ${t.internalTransfer ? `<span class="lr-badge">Virement interne${t.transferPeerAccount ? ` ↔ ${esc(t.transferPeerAccount)}` : ""}</span>` : ""}
       ${t.refundCat ? `<span class="lr-badge ok">Remb. ${esc(t.refundCat)}</span>` : ""}
     `;
   };
@@ -2102,6 +2176,8 @@ function openTxModal(tx) {
 async function deleteManualTx(tx) {
   const manualSrc = state.sources.find((s) => s.id === "manual-entries");
   if (!manualSrc) return;
+  const prevSrc = JSON.parse(JSON.stringify(manualSrc));
+  const prevPrefs = clonePrefs();
   manualSrc.rows = manualSrc.rows.filter((r) => r.ref !== tx.ref);
   if (manualSrc.rows.length === 0) {
     await deleteSource("manual-entries");
@@ -2114,7 +2190,13 @@ async function deleteManualTx(tx) {
   }
   state.sources = await getAllSources();
   rebuild();
-  toast("Opération manuelle supprimée");
+  toast("Opération manuelle supprimée", async () => {
+    await saveSource(prevSrc);
+    state.prefs = prevPrefs;
+    savePrefs(state.prefs);
+    state.sources = await getAllSources();
+    rebuild();
+  });
 }
 
 function openManualTxModal() {
@@ -2308,6 +2390,7 @@ function openBatchCatModal() {
   document.getElementById("batch-cat-close").onclick = closeModal;
   modal.querySelectorAll("[data-batch-pick-cat]").forEach((el) => {
     el.onclick = () => {
+      const prevPrefs = clonePrefs();
       const picked = el.dataset.batchPickCat;
       const applyNorm = !!document.getElementById("batch-cat-apply-norm")?.checked;
       state.prefs.corrections = state.prefs.corrections || {};
@@ -2324,7 +2407,11 @@ function openBatchCatModal() {
       state.batchSelected.clear();
       closeModal();
       rebuild();
-      toast(`${selectedTxs.length} opération${selectedTxs.length > 1 ? "s" : ""} → ${picked}`);
+      toast(`${selectedTxs.length} opération${selectedTxs.length > 1 ? "s" : ""} → ${picked}`, () => {
+        state.prefs = prevPrefs;
+        savePrefs(state.prefs);
+        rebuild();
+      });
     };
   });
 }
@@ -2363,6 +2450,7 @@ function openBatchTagModal() {
       input.focus();
       return;
     }
+    const prevPrefs = clonePrefs();
     state.prefs.tags = state.prefs.tags || {};
     for (const t of selectedTxs) {
       const existing = state.prefs.tags[t.id] || t.tags || [];
@@ -2373,7 +2461,11 @@ function openBatchTagModal() {
     state.batchSelected.clear();
     closeModal();
     rebuild();
-    toast(`Tag ajouté à ${selectedTxs.length} opération${selectedTxs.length > 1 ? "s" : ""}`);
+    toast(`Tag ajouté à ${selectedTxs.length} opération${selectedTxs.length > 1 ? "s" : ""}`, () => {
+      state.prefs = prevPrefs;
+      savePrefs(state.prefs);
+      rebuild();
+    });
   };
 
   document.getElementById("batch-tag-cancel").onclick = closeModal;
@@ -2616,6 +2708,13 @@ function bindViewEvents() {
     }
   });
 
+  document.querySelectorAll("[data-monthly-chart-month]").forEach((el) => {
+    el.onclick = () => {
+      state.monthlyChartMonth = el.dataset.monthlyChartMonth;
+      render();
+    };
+  });
+
   document.querySelectorAll("[data-cat-chart-month]").forEach((el) => {
     el.onclick = () => {
       state.catChartMonth = el.dataset.catChartMonth;
@@ -2687,6 +2786,7 @@ function bindViewEvents() {
   document.querySelectorAll("[data-exclude-sub]").forEach((el) => {
     el.onclick = (e) => {
       e.stopPropagation();
+      const prevPrefs = clonePrefs();
       const norm = el.dataset.excludeSub;
       state.prefs.recFlags = state.prefs.recFlags || {};
       for (const t of state.dataset.txs) {
@@ -2700,7 +2800,11 @@ function bindViewEvents() {
       }
       savePrefs(state.prefs);
       rebuild();
-      toast("Retiré des abonnements");
+      toast("Retiré des abonnements", () => {
+        state.prefs = prevPrefs;
+        savePrefs(state.prefs);
+        rebuild();
+      });
     };
   });
 
@@ -2968,7 +3072,7 @@ function bindViewEvents() {
         }
         await Promise.all([
           fetch("./index.html", { cache: "reload" }).catch(() => {}),
-          fetch("./manifest.json?v=35", { cache: "reload" }).catch(() => {}),
+          fetch("./manifest.json?v=36", { cache: "reload" }).catch(() => {}),
           fetch("./sw.js", { cache: "reload" }).catch(() => {}),
           fetch("./css/laruche.css", { cache: "reload" }).catch(() => {}),
           fetch("./js/app.js", { cache: "reload" }).catch(() => {}),
@@ -3006,6 +3110,42 @@ function render() {
   });
 
   bindViewEvents();
+  ensureBackTrap();
+}
+
+function handleBackNavigation() {
+  if (isModalOpen()) {
+    closeModal();
+    ensureBackTrap();
+    return;
+  }
+  if (state.batchMode) {
+    state.batchMode = false;
+    state.batchSelected.clear();
+    render();
+    return;
+  }
+  if (state.tab === "txs" && (state.categoryFilter !== "ALL" || state.searchQuery || state.flowFilter !== "ALL")) {
+    state.categoryFilter = "ALL";
+    state.searchQuery = "";
+    state.flowFilter = "ALL";
+    render();
+    return;
+  }
+  if (state.tab === "subs" && state.calSelectedDate) {
+    state.calSelectedDate = null;
+    render();
+    return;
+  }
+  if (state.tab === "subs" && state.subsSubTab !== "list") {
+    state.subsSubTab = "list";
+    render();
+    return;
+  }
+  if (state.tab !== "overview") {
+    state.tab = "overview";
+    render();
+  }
 }
 
 async function init() {
@@ -3037,25 +3177,16 @@ async function init() {
       rebuild();
     }
   });
+  window.addEventListener("popstate", () => {
+    if (hasActiveMode()) {
+      handleBackNavigation();
+    }
+  });
 
   document.getElementById("btn-private").onclick = () => {
     state.prefs.private = !state.prefs.private;
     savePrefs(state.prefs);
     updateHeader();
-    render();
-  };
-
-  document.getElementById("btn-theme").onclick = () => {
-    const order = ["auto", "dark", "light"];
-    const cur = state.prefs.theme || "auto";
-    state.prefs.theme = order[(order.indexOf(cur) + 1) % order.length];
-    savePrefs(state.prefs);
-    applyThemeAttr();
-    toast(`Thème : ${state.prefs.theme === "auto" ? "Auto" : state.prefs.theme === "light" ? "Clair" : "Sombre"}`);
-  };
-
-  document.getElementById("btn-header-settings").onclick = () => {
-    state.tab = "settings";
     render();
   };
 
@@ -3074,7 +3205,6 @@ async function init() {
   document.getElementById("nav-icon-txs").innerHTML = ICONS.list;
   document.getElementById("nav-icon-subs").innerHTML = ICONS.repeat;
   document.getElementById("nav-icon-settings").innerHTML = ICONS.settings;
-  document.getElementById("btn-header-settings").innerHTML = ICONS.settings;
 
   state.sources = await getAllSources();
   rebuild();
