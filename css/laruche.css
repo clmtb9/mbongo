@@ -469,6 +469,8 @@ small, .muted {
 
 input[type="text"],
 input[type="search"],
+input[type="url"],
+input[type="password"],
 input[type="number"],
 input[type="date"],
 select,
@@ -596,6 +598,9 @@ body.modal-open {
 .lr-modal .opt,
 .lr-modal .banner,
 .lr-modal input[type="text"],
+.lr-modal input[type="search"],
+.lr-modal input[type="url"],
+.lr-modal input[type="password"],
 .lr-modal input[type="number"],
 .lr-modal input[type="date"],
 .lr-modal select,
@@ -681,6 +686,11 @@ body.modal-open {
   color: var(--bad);
   border-color: rgba(239, 68, 68, 0.32);
   background: rgba(239, 68, 68, 0.10);
+}
+.lr-badge.warn {
+  color: #f59e0b;
+  border-color: rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.10);
 }
 
 @media (max-width: 560px) {
@@ -946,3 +956,68 @@ body.modal-open {
   background: var(--card-hover);
   color: var(--text);
 }
+
+/* Switch global CSV / API, bandeau en attente & animation synchro */
+.lr-mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.lr-mode-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.lr-mode-btn:hover {
+  color: var(--text);
+  background: var(--card-hover);
+}
+.lr-mode-btn.active {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.lr-mode-btn small {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: inherit;
+  opacity: 0.78;
+}
+
+.lr-pending-banner {
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
+  color: var(--text);
+  cursor: pointer;
+  transition: background-color 0.15s ease, transform 0.1s ease;
+}
+.lr-pending-banner:hover {
+  background: rgba(245, 158, 11, 0.12);
+}
+.lr-pending-banner:active {
+  transform: scale(0.99);
+}
+
+@keyframes lr-spin {
+  to { transform: rotate(360deg); }
+}
+.lr-spin svg {
+  animation: lr-spin 0.9s linear infinite;
+}
+

@@ -1,4 +1,4 @@
-const CACHE_NAME = "mbongo-pwa-v40";
+const CACHE_NAME = "mbongo-pwa-v41";
 const ASSETS = [
   "./",
   "./index.html",
@@ -17,6 +17,7 @@ const ASSETS = [
   "./icons/apple-touch-icon.png",
   "./css/laruche.css",
   "./js/app.js",
+  "./js/api.js",
   "./js/store.js",
   "./js/csv.js",
   "./js/engine.js"

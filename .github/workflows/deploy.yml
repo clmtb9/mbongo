@@ -30,7 +30,7 @@ jobs:
       - name: Prepare static PWA bundle (without personal data)
         run: |
           mkdir -p _site/css _site/js _site/icons
-          cp index.html manifest.json sw.js icon.svg favicon.ico favicon-16x16.png favicon-32x32.png .nojekyll _site/
+          cp index.html privacy.html terms.html manifest.json sw.js icon.svg favicon.ico favicon-16x16.png favicon-32x32.png .nojekyll _site/
           cp icons/*.png _site/icons/
           cp css/*.css _site/css/
           cp js/*.js _site/js/

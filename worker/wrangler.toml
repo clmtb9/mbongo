@@ -1,0 +1,20 @@
+name = "mbongo-bank-proxy"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+# Origines autorisées pour CORS (séparées par des virgules si besoin)
+ALLOWED_ORIGIN = "https://clmtb9.github.io"
+# URL de retour affichée après la connexion à la banque
+MBONGO_APP_URL = "https://clmtb9.github.io/mbongo/"
+
+# Stockage KV uniquement pour les métadonnées de session (jamais de transactions)
+# Créez le namespace avec : npx wrangler kv namespace create MBONGO_KV
+[[kv_namespaces]]
+binding = "MBONGO_KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+
+# Secrets à configurer via `npx wrangler secret put <NOM>` (ou dans le dashboard Cloudflare) :
+# - EB_APP_ID      : UUID de l'application Enable Banking
+# - EB_PRIVATE_KEY : Contenu complet du fichier .pem (PKCS#8 ou PKCS#1)
+# - API_TOKEN      : Jeton secret personnel que vous saisirez dans Mbongo

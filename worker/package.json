@@ -1,0 +1,15 @@
+{
+  "name": "mbongo-bank-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Relais Cloudflare Worker gratuit et sans stockage de transactions pour connecter Mbongo à Enable Banking (DSP2).",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test test/worker.test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^3.99.0"
+  }
+}

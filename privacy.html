@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mbongo · Politique de confidentialité</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32x32.png" />
+  <link rel="stylesheet" href="./css/laruche.css" />
+</head>
+<body>
+  <header class="lr-header">
+    <div class="lr-header-inner">
+      <div class="lr-header-left">
+        <span class="lr-logo" aria-hidden="true">
+          <img src="./icons/logo-white-96x96.png" alt="" width="20" height="20" style="display:block;object-fit:contain;" />
+        </span>
+        <h1 class="lr-app-title">Mbongo</h1>
+      </div>
+      <a class="btn btn-secondary" href="./" style="text-decoration:none;">Ouvrir Mbongo</a>
+    </div>
+  </header>
+
+  <main class="lr-main">
+    <section class="lr-section">
+      <h2>Politique de confidentialité</h2>
+      <div class="lr-card" style="display:flex;flex-direction:column;gap:12px;">
+        <p style="margin:0;">
+          <strong>Mbongo</strong> est une application personnelle et non commerciale de suivi budgétaire conçue selon un principe de confidentialité locale.
+        </p>
+        <p style="margin:0;color:var(--muted);">
+          <strong>1. Stockage 100 % local :</strong> Vos relevés CSV, transactions synchronisées, catégories, règles et budgets sont enregistrés uniquement dans votre navigateur (IndexedDB et localStorage). Aucune transaction ni aucun montant n'est conservé sur un serveur tiers.
+        </p>
+        <p style="margin:0;color:var(--muted);">
+          <strong>2. Accès bancaire DSP2 en lecture seule :</strong> Lorsque le mode API est activé, la connexion aux comptes bancaires passe par l'agrégateur agréé DSP2 Enable Banking via un relais Cloudflare personnel privé. Ce relais ne transmet les opérations qu'à la demande vers votre navigateur et ne conserve que les identifiants techniques de session nécessaires au maintien du consentement bancaire.
+        </p>
+        <p style="margin:0;color:var(--muted);">
+          <strong>3. Aucune exploitation commerciale :</strong> Aucune donnée n'est vendue, partagée ou utilisée à des fins publicitaires ou d'analyse externe.
+        </p>
+        <p style="margin:0;color:var(--muted);">
+          <strong>4. Contrôle et révocation :</strong> Vous pouvez à tout moment effacer toutes vos données locales depuis <em>Réglages → Effacer toutes les données</em>, déconnecter une banque ou révoquer le consentement directement depuis l'application de votre banque.
+        </p>
+        <p style="margin:0;color:var(--muted);">
+          <strong>5. Contact :</strong> Code source et informations du projet disponibles sur <a href="https://github.com/clmtb9/mbongo" style="color:var(--text);">github.com/clmtb9/mbongo</a>.
+        </p>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

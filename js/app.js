@@ -10,6 +10,17 @@ import {
 } from "./store.js";
 import { hashBuffer, parseBankCSV } from "./csv.js";
 import {
+  buildApiSourceRecord,
+  computeSyncDateFrom,
+  disconnectBank,
+  fetchBanks,
+  fetchConnections,
+  normalizeWorkerUrl,
+  startBankConnect,
+  syncAccountAllPages,
+  testWorkerHealth,
+} from "./api.js";
+import {
   addCategory,
   addKeywordRule,
   buildDataset,
@@ -59,6 +70,10 @@ const ICONS = {
   download: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
   lock: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
   backspace: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z"/><line x1="18" y1="9" x2="12" y2="15"/><line x1="12" y1="9" x2="18" y2="15"/></svg>',
+  refresh: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>',
+  clock: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
+  bank: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M3 10h18"/><path d="M5 6l7-3 7 3"/><path d="M4 10v11"/><path d="M20 10v11"/><path d="M8 14v3"/><path d="M12 14v3"/><path d="M16 14v3"/></svg>',
+  link: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
 };
 
 function isStandalonePWA() {
@@ -94,10 +109,63 @@ async function exportCurrentConfig() {
   toast("Sauvegarde exportée (.json)");
 }
 
+function getDataMode() {
+  return state.prefs.dataMode === "api" ? "api" : "csv";
+}
+
+function getApiConfig() {
+  const cfg = state.prefs.apiConfig || {};
+  return {
+    workerUrl: cfg.workerUrl || "",
+    token: cfg.token || "",
+    lastSyncAt: cfg.lastSyncAt || null,
+    accountNames: cfg.accountNames || {},
+  };
+}
+
+function isApiConfigured() {
+  const cfg = getApiConfig();
+  return Boolean(cfg.workerUrl && cfg.token);
+}
+
+function getActiveSources() {
+  const mode = getDataMode();
+  return mode === "api"
+    ? state.sources.filter((s) => s.kind === "api")
+    : state.sources.filter((s) => s.kind !== "api");
+}
+
+function getManualSourceId() {
+  return getDataMode() === "api" ? "manual-entries-api" : "manual-entries";
+}
+
 function getScopedTxs() {
   return state.selectedAccount === "ALL"
     ? state.dataset.txs
     : state.dataset.txs.filter((t) => t.account === state.selectedAccount);
+}
+
+function getScopedPendingTxs() {
+  return state.selectedAccount === "ALL"
+    ? state.pendingTxs
+    : state.pendingTxs.filter((t) => t.account === state.selectedAccount);
+}
+
+function setDataMode(mode) {
+  const next = mode === "api" ? "api" : "csv";
+  if (getDataMode() === next) return;
+  state.prefs.dataMode = next;
+  savePrefs(state.prefs);
+  state._userPickedAll = false;
+  state.selectedAccount = "ALL";
+  state.categoryFilter = "ALL";
+  state.batchMode = false;
+  state.batchSelected.clear();
+  rebuild();
+  if (next === "api" && isApiConfigured()) {
+    refreshApiConnections(true);
+  }
+  toast(next === "api" ? "Mode API activé" : "Mode CSV activé");
 }
 
 function getAllKnownAccounts() {
@@ -115,7 +183,7 @@ function getAllKnownAccounts() {
 }
 
 function getManagedAccounts() {
-  const fromSources = state.sources.map((s) => s.account).filter(Boolean);
+  const fromSources = getActiveSources().map((s) => s.account).filter(Boolean);
   const list = Array.from(
     new Set([
       ...(state.dataset.allAccounts || []),
@@ -151,13 +219,17 @@ async function renameManagedAccount(oldName, rawNewName) {
   if (!state.prefs.accounts.includes(newName)) state.prefs.accounts.push(newName);
   if (state.prefs.defaultImportAccount === oldName) state.prefs.defaultImportAccount = newName;
   if (state.selectedAccount === oldName) state.selectedAccount = newName;
-  savePrefs(state.prefs);
 
-  for (const s of state.sources) {
+  for (const s of getActiveSources()) {
     let changed = false;
     if ((s.account || "Compte principal") === oldName) {
       s.account = newName;
       changed = true;
+      if (s.kind === "api" && s.stableId) {
+        state.prefs.apiConfig = state.prefs.apiConfig || {};
+        state.prefs.apiConfig.accountNames = state.prefs.apiConfig.accountNames || {};
+        state.prefs.apiConfig.accountNames[s.stableId] = newName;
+      }
     }
     if (Array.isArray(s.rows)) {
       for (const r of s.rows) {
@@ -169,6 +241,7 @@ async function renameManagedAccount(oldName, rawNewName) {
     }
     if (changed) await saveSource(s);
   }
+  savePrefs(state.prefs);
   state.sources = await getAllSources();
   return { ok: true, name: newName };
 }
@@ -181,13 +254,17 @@ async function deleteManagedAccount(accName, targetAcc) {
   state.prefs.accounts = (state.prefs.accounts || []).filter((a) => a !== accName);
   if (state.prefs.defaultImportAccount === accName) state.prefs.defaultImportAccount = fallback;
   if (state.selectedAccount === accName) state.selectedAccount = "ALL";
-  savePrefs(state.prefs);
 
-  for (const s of state.sources) {
+  for (const s of getActiveSources()) {
     let changed = false;
     if ((s.account || "Compte principal") === accName) {
       s.account = fallback;
       changed = true;
+      if (s.kind === "api" && s.stableId) {
+        state.prefs.apiConfig = state.prefs.apiConfig || {};
+        state.prefs.apiConfig.accountNames = state.prefs.apiConfig.accountNames || {};
+        state.prefs.apiConfig.accountNames[s.stableId] = fallback;
+      }
     }
     if (Array.isArray(s.rows)) {
       for (const r of s.rows) {
@@ -199,6 +276,7 @@ async function deleteManagedAccount(accName, targetAcc) {
     }
     if (changed) await saveSource(s);
   }
+  savePrefs(state.prefs);
   state.sources = await getAllSources();
   return { ok: true, prevPrefs, prevSources };
 }
@@ -420,7 +498,8 @@ function openExportModal() {
   const periodLabel = state.selectedMonth === "ALL" ? "Tout" : fmtMonthLabel(state.selectedMonth);
   const txPool = getFilteredTransactions(state.tab === "txs");
   const subCount = state.dataset.subscriptions.length;
-  const srcCount = state.sources.length;
+  const srcCount = getActiveSources().length;
+  const modeLabel = getDataMode() === "api" ? "compte(s) API" : "CSV";
 
   const modal = document.getElementById("modal-content");
   modal.innerHTML = `
@@ -473,7 +552,7 @@ function openExportModal() {
           <span class="item-icon">${ICONS.download}</span>
           <div style="min-width:0;">
             <div class="item-title">Sauvegarde complète (.json)</div>
-            <small class="tnum">${srcCount} CSV · catégories, règles et budgets</small>
+            <small class="tnum">${srcCount} ${modeLabel} · catégories, règles et budgets</small>
           </div>
         </div>
         <small style="font-weight:600;">JSON</small>
@@ -511,6 +590,7 @@ function updateInstallUI() {
 const state = {
   tab: "overview",
   sources: [],
+  pendingTxs: [],
   prefs: loadPrefs(),
   dataset: { txs: [], subscriptions: [], allMonths: [], allAccounts: [] },
   selectedMonth: "ALL",
@@ -529,6 +609,13 @@ const state = {
   simInclHousing: false,
   simChecked: new Set(),
   catMgrFlow: "exp",
+  apiConnections: null,
+  apiConnLoading: false,
+  apiConnError: null,
+  apiSyncing: false,
+  apiSyncProgress: "",
+  _apiConfigOpen: false,
+  _apiAwaitReturn: false,
 };
 
 function clonePrefs() {
@@ -683,6 +770,8 @@ function openPinScreen({ mode = "unlock", title, subtitle, onSuccess, onCancel }
         if (!ok) return;
         await clearAllSources();
         state.sources = [];
+        state.pendingTxs = [];
+        state.apiConnections = null;
         delete state.prefs.pinHash;
         delete state.prefs.pinSalt;
         savePrefs(state.prefs);
@@ -889,11 +978,29 @@ function applyThemeAttr() {
 }
 
 function updateHeader() {
-  const n = state.sources.length;
+  const mode = getDataMode();
+  const activeSources = getActiveSources();
+  const n = activeSources.length;
   const dot = document.getElementById("status-dot");
   const txt = document.getElementById("status-text");
   dot.className = `lr-dot ${n > 0 ? "ok" : "bad"}`;
-  txt.textContent = n > 0 ? `${n} source${n > 1 ? "s" : ""}` : "Aucune donnée";
+  if (mode === "api") {
+    txt.textContent = n > 0 ? `API · ${n} compte${n > 1 ? "s" : ""}` : "API · non sync.";
+  } else {
+    txt.textContent = n > 0 ? `CSV · ${n} source${n > 1 ? "s" : ""}` : "Aucune donnée";
+  }
+
+  const syncBtn = document.getElementById("btn-sync-api");
+  if (syncBtn) {
+    const showSync = mode === "api" && isApiConfigured();
+    syncBtn.hidden = !showSync;
+    if (showSync) {
+      syncBtn.innerHTML = ICONS.refresh;
+      syncBtn.classList.toggle("lr-spin", !!state.apiSyncing);
+      syncBtn.disabled = !!state.apiSyncing;
+      syncBtn.title = state.apiSyncProgress || "Synchroniser les banques";
+    }
+  }
 
   const privBtn = document.getElementById("btn-private");
   const isPriv = !!state.prefs.private;
@@ -902,7 +1009,33 @@ function updateHeader() {
 }
 
 function rebuild() {
-  state.dataset = buildDataset(state.sources, state.prefs);
+  const activeSources = getActiveSources();
+  state.dataset = buildDataset(activeSources, state.prefs);
+
+  const pendingList = [];
+  for (const src of activeSources) {
+    if (!Array.isArray(src.pendingRows)) continue;
+    const acc = src.account || "Compte bancaire";
+    for (let i = 0; i < src.pendingRows.length; i++) {
+      const pr = src.pendingRows[i];
+      if (!pr || !pr.date || !Number.isFinite(Number(pr.amount))) continue;
+      const amt = Number(pr.amount);
+      pendingList.push({
+        id: pr.ref ? `pdng:${pr.ref}` : `pdng:${src.id}:${i}`,
+        date: pr.date,
+        label: pr.label || "Opération en attente",
+        amount: amt,
+        currency: pr.currency || src.currency || "EUR",
+        flow: amt < 0 ? "exp" : "inc",
+        account: acc,
+        bankName: src.bankName || "",
+        sourceId: src.id,
+      });
+    }
+  }
+  pendingList.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  state.pendingTxs = pendingList;
+
   const months = state.dataset.allMonths;
   if (state.selectedMonth !== "ALL" && !months.includes(state.selectedMonth)) {
     state.selectedMonth = months.length ? months[months.length - 1] : "ALL";
@@ -934,6 +1067,383 @@ function rebuild() {
   render();
 }
 
+async function refreshApiConnections(silent = false) {
+  if (!isApiConfigured()) {
+    state.apiConnections = [];
+    state.apiConnError = null;
+    return [];
+  }
+  state.apiConnLoading = true;
+  state.apiConnError = null;
+  if (!silent && state.tab === "settings") render();
+  try {
+    const res = await fetchConnections(getApiConfig());
+    state.apiConnections = Array.isArray(res.connections) ? res.connections : [];
+    state.apiConnLoading = false;
+    if (state.tab === "settings" || (getDataMode() === "api" && state.tab === "overview")) {
+      render();
+    }
+    return state.apiConnections;
+  } catch (err) {
+    state.apiConnLoading = false;
+    state.apiConnError = err.message || "Erreur de chargement des connexions";
+    if (!silent) toast(state.apiConnError);
+    if (state.tab === "settings") render();
+    return null;
+  }
+}
+
+async function runApiSync(targetConnectionId = null) {
+  if (state.apiSyncing) return;
+  if (!isApiConfigured()) {
+    toast("Configurez d'abord le relais Cloudflare dans Réglages");
+    state.tab = "settings";
+    state._apiConfigOpen = true;
+    render();
+    return;
+  }
+
+  state.apiSyncing = true;
+  state.apiSyncProgress = "Vérification des connexions…";
+  updateHeader();
+  if (state.tab === "settings") render();
+
+  let syncedAccounts = 0;
+  let newBookedTotal = 0;
+  let pendingTotal = 0;
+  let expiredWarning = false;
+  let lastError = null;
+
+  try {
+    const cfg = getApiConfig();
+    const connData = await fetchConnections(cfg);
+    const conns = Array.isArray(connData.connections) ? connData.connections : [];
+    state.apiConnections = conns;
+
+    const selected = targetConnectionId
+      ? conns.filter((c) => c.id === targetConnectionId)
+      : conns;
+
+    const tasks = [];
+    for (const c of selected) {
+      if (c.expired) {
+        expiredWarning = true;
+        continue;
+      }
+      for (const acc of c.accounts || []) {
+        tasks.push({ conn: c, acc });
+      }
+    }
+
+    if (!tasks.length) {
+      if (expiredWarning) {
+        toast("Consentement bancaire expiré : cliquez sur Renouveler");
+      } else {
+        toast("Aucun compte bancaire connecté. Connectez une banque dans Réglages.");
+      }
+      return;
+    }
+
+    const customNames = cfg.accountNames || {};
+    for (let i = 0; i < tasks.length; i++) {
+      const { conn, acc } = tasks[i];
+      state.apiSyncProgress = `Synchro ${i + 1}/${tasks.length} · ${conn.aspspName}…`;
+      updateHeader();
+      if (state.tab === "settings") render();
+
+      const existingId = `api:${acc.stableId || acc.uid}`;
+      const existingSource = state.sources.find((s) => s.id === existingId) || null;
+      const prevCount = existingSource?.rows?.length || 0;
+      const { full, dateFrom } = computeSyncDateFrom(existingSource);
+
+      try {
+        const syncRes = await syncAccountAllPages(cfg, {
+          connectionId: conn.id,
+          accountUid: acc.uid,
+          dateFrom,
+          full,
+        });
+        const customAcc = customNames[acc.stableId] || existingSource?.account || "";
+        const nextSource = buildApiSourceRecord(existingSource, syncRes, customAcc);
+        await saveSource(nextSource);
+        syncedAccounts++;
+        newBookedTotal += Math.max(0, nextSource.rows.length - prevCount);
+        pendingTotal += nextSource.pendingRows.length;
+      } catch (err) {
+        if (err.code === "EXPIRED_SESSION" || err.status === 410) {
+          expiredWarning = true;
+          conn.expired = true;
+          conn.status = "expired";
+        } else {
+          lastError = err;
+        }
+      }
+    }
+
+    state.prefs.apiConfig = {
+      ...getApiConfig(),
+      lastSyncAt: new Date().toISOString(),
+    };
+    savePrefs(state.prefs);
+    state.sources = await getAllSources();
+    state._userPickedAll = false;
+    rebuild();
+
+    if (syncedAccounts > 0) {
+      const parts = [`${syncedAccounts} compte${syncedAccounts > 1 ? "s" : ""} synchronisé${syncedAccounts > 1 ? "s" : ""}`];
+      if (newBookedTotal > 0) parts.push(`+${newBookedTotal} nouvelle${newBookedTotal > 1 ? "s" : ""}`);
+      if (pendingTotal > 0) parts.push(`${pendingTotal} en attente`);
+      if (expiredWarning) parts.push("1 connexion expirée à renouveler");
+      toast(parts.join(" · "));
+    } else if (expiredWarning) {
+      toast("Consentement bancaire expiré : renouvelez la connexion dans Réglages");
+    } else if (lastError) {
+      toast(lastError.message || "Erreur lors de la synchronisation");
+    }
+  } catch (err) {
+    toast(err.message || "Erreur de synchronisation API");
+  } finally {
+    state.apiSyncing = false;
+    state.apiSyncProgress = "";
+    updateHeader();
+    render();
+  }
+}
+
+function renderPendingBanner(isPriv) {
+  const scopedPending = getScopedPendingTxs();
+  if (!scopedPending.length) return "";
+  const netPending = scopedPending.reduce((sum, t) => sum + t.amount, 0);
+  const cnt = scopedPending.length;
+  return `
+    <button type="button" class="banner warn-ring lr-pending-banner" id="btn-open-pending">
+      <div class="item-left">
+        <span class="item-icon" style="border-color:rgba(245,158,11,0.35);background:rgba(245,158,11,0.12);">${ICONS.clock}</span>
+        <div style="min-width:0;">
+          <div class="item-title" style="color:#f59e0b;">${cnt} opération${cnt > 1 ? "s" : ""} en attente</div>
+          <small>Exclues des calculs · Voir le détail</small>
+        </div>
+      </div>
+      <div class="item-right" style="display:flex;align-items:center;gap:6px;">
+        <div class="item-amount tnum warn">${esc(fmtAmount(netPending, isPriv, true))}</div>
+        ${ICONS.chevron}
+      </div>
+    </button>
+  `;
+}
+
+function openPendingModal() {
+  const isPriv = !!state.prefs.private;
+  const list = getScopedPendingTxs();
+  const totalOut = list.filter((t) => t.amount < 0).reduce((s, t) => s + Math.abs(t.amount), 0);
+  const totalIn = list.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0);
+
+  const modal = document.getElementById("modal-content");
+  modal.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div>
+        <h2>Opérations en attente (${list.length})</h2>
+        <small>Autorisations provisoires ignorées dans la synthèse, les budgets et les abonnements</small>
+      </div>
+      <button class="btn btn-ghost" id="pending-modal-close" type="button" style="padding:4px 8px;">Fermer</button>
+    </div>
+
+    ${
+      list.length
+        ? `<div class="lr-grid">
+            <div class="lr-card" style="padding:12px;">
+              <h2>Débits en attente</h2>
+              <div class="lr-card-val tnum warn" style="font-size:1.05rem;">−${esc(fmtAmount(totalOut, isPriv))}</div>
+            </div>
+            <div class="lr-card" style="padding:12px;">
+              <h2>Crédits en attente</h2>
+              <div class="lr-card-val tnum ok" style="font-size:1.05rem;">+${esc(fmtAmount(totalIn, isPriv))}</div>
+            </div>
+          </div>
+          <div class="lr-list" style="max-height:52vh;overflow-y:auto;">
+            ${list
+              .map(
+                (t) => `
+              <div class="opt" style="padding:10px 12px;align-items:center;">
+                <div class="item-left">
+                  <span class="item-icon" style="border-color:rgba(245,158,11,0.35);background:rgba(245,158,11,0.10);">${ICONS.clock}</span>
+                  <div style="min-width:0;">
+                    <div class="item-title">${esc(t.label)}</div>
+                    <small class="tnum">${esc(t.date.split("-").reverse().join("/"))} · ${esc(t.account)}</small>
+                  </div>
+                </div>
+                <div class="item-right">
+                  <div class="item-amount tnum ${t.flow === "inc" ? "ok" : "warn"}">${esc(
+                    fmtAmount(t.amount, isPriv, t.flow === "inc")
+                  )}</div>
+                  <span class="lr-badge warn" style="margin-top:2px;">En attente</span>
+                </div>
+              </div>
+            `
+              )
+              .join("")}
+          </div>`
+        : `<div class="banner"><small>Aucune opération en attente actuellement.</small></div>`
+    }
+  `;
+
+  openModal();
+  document.getElementById("pending-modal-close").onclick = closeModal;
+}
+
+function openConnectBankModal(replaceConnectionId = null, prefillCountry = "FR") {
+  if (!isApiConfigured()) {
+    toast("Enregistrez d'abord l'URL et le jeton du relais Cloudflare");
+    return;
+  }
+
+  let selectedCountry = prefillCountry;
+  let banksList = [];
+  let loading = true;
+  let loadError = "";
+  let query = "";
+
+  const modal = document.getElementById("modal-content");
+  const renderBody = () => {
+    const q = query.trim().toLowerCase();
+    const filtered = q
+      ? banksList.filter(
+          (b) =>
+            b.name.toLowerCase().includes(q) ||
+            String(b.bic || "").toLowerCase().includes(q)
+        )
+      : banksList;
+
+    modal.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div>
+          <h2>${replaceConnectionId ? "Renouveler la connexion" : "Connecter une banque"}</h2>
+          <small>Caisse d'Épargne : pays FR (choisissez votre caisse régionale) · N26 : FR ou DE selon votre IBAN</small>
+        </div>
+        <button class="btn btn-ghost" id="bank-modal-close" type="button" style="padding:4px 8px;">Fermer</button>
+      </div>
+
+      <div style="display:grid;grid-template-columns:auto 1fr;gap:8px;">
+        <select id="bank-country-sel" aria-label="Pays de la banque" style="width:auto;">
+          ${[
+            ["FR", "France (FR)"],
+            ["DE", "Allemagne (DE)"],
+            ["BE", "Belgique (BE)"],
+            ["ES", "Espagne (ES)"],
+            ["IT", "Italie (IT)"],
+            ["LU", "Luxembourg (LU)"],
+            ["NL", "Pays-Bas (NL)"],
+          ]
+            .map(
+              ([code, label]) =>
+                `<option value="${code}" ${code === selectedCountry ? "selected" : ""}>${label}</option>`
+            )
+            .join("")}
+        </select>
+        <input type="search" id="bank-search-input" placeholder="Rechercher (Caisse d'Epargne, N26…)" value="${esc(query)}" />
+      </div>
+
+      ${
+        loading
+          ? `<div class="banner"><small>Chargement des banques (${esc(selectedCountry)})…</small></div>`
+          : loadError
+          ? `<div class="banner bad-ring"><small class="bad">${esc(loadError)}</small></div>`
+          : filtered.length === 0
+          ? `<div class="banner"><small>Aucune banque trouvée pour « ${esc(query)} ».</small></div>`
+          : `<div class="lr-cat-list" style="max-height:46vh;">
+              ${filtered
+                .slice(0, 80)
+                .map(
+                  (b, idx) => `
+                <button type="button" class="lr-cat-opt" data-pick-bank-idx="${idx}">
+                  <div style="min-width:0;display:flex;flex-direction:column;gap:2px;">
+                    <span style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(b.name)}</span>
+                    <small>${esc(b.country)}${b.maxConsentValidity ? ` · consentement ${Math.round(b.maxConsentValidity / 86400)} j` : ""}</small>
+                  </div>
+                  ${ICONS.link}
+                </button>
+              `
+                )
+                .join("")}
+            </div>`
+      }
+      <small style="text-align:center;">En mode gratuit Enable Banking, assurez-vous d'avoir lié vos comptes perso dans leur Control Panel.</small>
+    `;
+
+    document.getElementById("bank-modal-close").onclick = closeModal;
+    const countrySel = document.getElementById("bank-country-sel");
+    if (countrySel) {
+      countrySel.onchange = (e) => {
+        selectedCountry = e.target.value;
+        loadBanksList();
+      };
+    }
+    const searchEl = document.getElementById("bank-search-input");
+    if (searchEl) {
+      searchEl.oninput = (e) => {
+        query = e.target.value;
+        const pos = e.target.selectionStart;
+        renderBody();
+        const again = document.getElementById("bank-search-input");
+        if (again) {
+          again.focus();
+          again.setSelectionRange(pos, pos);
+        }
+      };
+    }
+
+    modal.querySelectorAll("[data-pick-bank-idx]").forEach((btn) => {
+      btn.onclick = async () => {
+        const picked = filtered[Number(btn.dataset.pickBankIdx)];
+        if (!picked) return;
+        btn.disabled = true;
+        try {
+          const psuType = Array.isArray(picked.psuTypes) && picked.psuTypes.includes("personal")
+            ? "personal"
+            : picked.psuTypes?.[0] || "personal";
+          const res = await startBankConnect(getApiConfig(), {
+            aspspName: picked.name,
+            country: picked.country || selectedCountry,
+            psuType,
+            replaceConnectionId,
+            maxConsentValidity: picked.maxConsentValidity,
+          });
+          if (!res.authUrl) throw new Error("Lien d'autorisation absent");
+          state._apiAwaitReturn = true;
+          closeModal();
+          const win = window.open(res.authUrl, "_blank", "noopener");
+          if (!win) {
+            window.location.href = res.authUrl;
+          } else {
+            toast(`Finalisez l'autorisation chez ${picked.name}, puis revenez ici`);
+          }
+        } catch (err) {
+          btn.disabled = false;
+          toast(err.message || "Impossible de démarrer la connexion");
+        }
+      };
+    });
+  };
+
+  const loadBanksList = async () => {
+    loading = true;
+    loadError = "";
+    renderBody();
+    try {
+      const res = await fetchBanks(getApiConfig(), selectedCountry);
+      banksList = Array.isArray(res.banks) ? res.banks : [];
+      loading = false;
+    } catch (err) {
+      loading = false;
+      loadError = err.message || "Erreur de chargement des banques";
+    }
+    renderBody();
+  };
+
+  openModal();
+  loadBanksList();
+}
+
 async function handleFiles(fileList) {
   let added = 0;
   const importAcc = state.prefs.defaultImportAccount || "Compte principal";
@@ -944,6 +1454,7 @@ async function handleFiles(fileList) {
       const { rows } = parseBankCSV(buf, file.name);
       await saveSource({
         id,
+        kind: "csv",
         name: file.name,
         account: importAcc,
         importedAt: new Date().toISOString(),
@@ -964,7 +1475,11 @@ async function handleFiles(fileList) {
     state.sources = await getAllSources();
     state._userPickedAll = false;
     rebuild();
-    toast(`${added} fichier${added > 1 ? "s" : ""} importé${added > 1 ? "s" : ""} (${importAcc})`);
+    toast(
+      getDataMode() === "api"
+        ? `${added} CSV importé${added > 1 ? "s" : ""} (visible en Mode CSV)`
+        : `${added} fichier${added > 1 ? "s" : ""} importé${added > 1 ? "s" : ""} (${importAcc})`
+    );
   }
 }
 
@@ -1033,7 +1548,7 @@ function openMappingModal(buffer, id, fileName, headers, guess) {
     try {
       const { rows } = parseBankCSV(buffer, fileName, custom);
       const importAcc = state.prefs.defaultImportAccount || "Compte principal";
-      await saveSource({ id, name: fileName, account: importAcc, importedAt: new Date().toISOString(), rows });
+      await saveSource({ id, kind: "csv", name: fileName, account: importAcc, importedAt: new Date().toISOString(), rows });
       closeModal();
       state.sources = await getAllSources();
       state._userPickedAll = false;
@@ -1182,7 +1697,55 @@ function renderCategoryEvolutionSVG(category, txs, isPriv) {
 }
 
 function renderOverview() {
+  const isPriv = !!state.prefs.private;
   if (!state.dataset.txs.length) {
+    if (getDataMode() === "api") {
+      const configured = isApiConfigured();
+      const conns = state.apiConnections || [];
+      const hasConns = conns.length > 0;
+      return `
+        ${renderPendingBanner(isPriv)}
+        <section class="lr-section">
+          <h2>Mode API · Connexion bancaire</h2>
+          <div class="lr-card" style="display:flex;flex-direction:column;gap:12px;text-align:center;padding:24px 20px;">
+            <div style="display:flex;justify-content:center;color:var(--muted);">${ICONS.bank}</div>
+            <div style="font-weight:700;font-size:1rem;">
+              ${
+                !configured
+                  ? "Configurez votre relais Cloudflare"
+                  : !hasConns
+                  ? "Connectez Caisse d'Épargne ou N26"
+                  : "Prêt à synchroniser"
+              }
+            </div>
+            <small>
+              ${
+                !configured
+                  ? "Renseignez l'URL de votre Worker Cloudflare et votre jeton secret dans Réglages pour récupérer vos opérations en lecture seule."
+                  : !hasConns
+                  ? "Aucune banque n'est encore autorisée sur votre relais Cloudflare."
+                  : state.apiSyncing
+                  ? state.apiSyncProgress || "Synchronisation en cours…"
+                  : `${conns.length} banque${conns.length > 1 ? "s" : ""} connectée${conns.length > 1 ? "s" : ""}. Lancez la première synchronisation.`
+              }
+            </small>
+            <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:4px;">
+              ${
+                !configured
+                  ? `<button type="button" class="btn btn-primary" id="btn-empty-api-cfg">Configurer le relais API</button>`
+                  : !hasConns
+                  ? `<button type="button" class="btn btn-primary" id="btn-empty-api-connect">Connecter une banque</button>`
+                  : `<button type="button" class="btn btn-primary" id="btn-empty-api-sync" ${
+                      state.apiSyncing ? "disabled" : ""
+                    }>${state.apiSyncing ? "Synchronisation…" : "Synchroniser mes comptes"}</button>`
+              }
+              <button type="button" class="btn btn-secondary" id="btn-empty-switch-csv">Basculer en mode CSV</button>
+            </div>
+          </div>
+        </section>
+      `;
+    }
+
     return `
       <section class="lr-section">
         <h2>Importer vos relevés</h2>
@@ -1196,7 +1759,6 @@ function renderOverview() {
     `;
   }
 
-  const isPriv = !!state.prefs.private;
   const scopedTxs = getScopedTxs();
   const s = computeSummary(scopedTxs, state.selectedMonth, state.prefs);
   const rtlCls = s.remainingToLive > 0 ? "ok" : s.remainingToLive < 0 ? "bad" : "";
@@ -1254,6 +1816,15 @@ function renderOverview() {
     : null;
   const unusual = detectUnusualExpenses(scopedTxs, state.selectedMonth, 2, state.prefs);
 
+  const apiBalanceByAcc = new Map();
+  if (getDataMode() === "api") {
+    for (const src of getActiveSources()) {
+      if (src.balance && Number.isFinite(Number(src.balance.amount))) {
+        apiBalanceByAcc.set(src.account, Number(src.balance.amount));
+      }
+    }
+  }
+
   return `
     ${renderPeriodBar()}
     ${renderAccountBar()}
@@ -1267,6 +1838,8 @@ function renderOverview() {
     s.balance >= 0 ? "ok" : "bad"
   }">${esc(fmtAmount(s.balance, isPriv, true))}</span> · Épargne ${esc(rateTxt)}</small>
       </div>
+
+      ${renderPendingBanner(isPriv)}
 
       ${
         forecast
@@ -1322,24 +1895,27 @@ function renderOverview() {
           <h2>Par compte</h2>
           <div class="lr-list">
             ${accRows
-              .map(
-                (a) => `
+              .map((a) => {
+                const bankBal = apiBalanceByAcc.get(a.name);
+                return `
               <div class="item" data-account="${esc(a.name)}">
                 <div class="item-left">
                   <div style="min-width:0;">
                     <div class="item-title">${esc(a.name)}</div>
                     <small class="tnum"><span class="ok">+${esc(fmtAmount(a.inc, isPriv))}</span> · <span class="bad">−${esc(
                       fmtAmount(a.exp, isPriv)
-                    )}</span> · ${a.count} op.</small>
+                    )}</span> · ${a.count} op.${
+                  bankBal !== undefined ? ` · Banque ${esc(fmtAmount(bankBal, isPriv))}` : ""
+                }</small>
                   </div>
                 </div>
                 <div class="item-right">
                   <div class="item-amount ${a.balance >= 0 ? "ok" : "bad"}">${esc(fmtAmount(a.balance, isPriv, true))}</div>
-                  <small>Solde</small>
+                  <small>Flux période</small>
                 </div>
               </div>
-            `
-              )
+            `;
+              })
               .join("")}
           </div>
         </section>
@@ -1497,6 +2073,8 @@ function renderTransactions() {
           )
           .join("")}
       </div>
+
+      ${renderPendingBanner(isPriv)}
 
       ${
         state.categoryFilter !== "ALL"
@@ -1911,7 +2489,208 @@ function renderSubscriptions() {
   `;
 }
 
+function renderApiSettingsSection(apiSources, embedded = false) {
+  const cfg = getApiConfig();
+  const configured = isApiConfigured();
+  const conns = Array.isArray(state.apiConnections) ? state.apiConnections : [];
+  const isPriv = !!state.prefs.private;
+  const apiNonManual = apiSources.filter((s) => !s.isManual);
+  const srcByStable = new Map(apiNonManual.map((s) => [s.stableId, s]));
+
+  const lastSyncTxt = cfg.lastSyncAt
+    ? new Date(cfg.lastSyncAt).toLocaleString("fr-FR", {
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "Jamais";
+
+  return `
+    ${embedded ? `<div style="display:flex;flex-direction:column;gap:12px;">` : `<section class="lr-section"><h2>Synchronisation bancaire (API)</h2>` }
+
+      <details class="lr-card" id="api-config-details" style="padding:14px 16px;" ${
+        !configured || state._apiConfigOpen ? "open" : ""
+      }>
+        <summary style="cursor:pointer;font-weight:600;list-style:none;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <span>Relais Cloudflare Worker</span>
+          <span class="lr-badge ${configured ? "ok" : "warn"}">${configured ? "Configuré" : "À configurer"}</span>
+        </summary>
+        <div style="margin-top:12px;display:flex;flex-direction:column;gap:10px;">
+          <div>
+            <small>URL du Worker Cloudflare</small>
+            <input type="url" id="api-worker-url" placeholder="https://mbongo-bank-proxy.xxx.workers.dev" value="${esc(
+              cfg.workerUrl
+            )}" style="margin-top:4px;" />
+          </div>
+          <div>
+            <small>Jeton secret (API_TOKEN)</small>
+            <input type="password" id="api-worker-token" placeholder="Votre jeton personnel" value="${esc(
+              cfg.token
+            )}" style="margin-top:4px;" />
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary" id="btn-api-save-cfg">Enregistrer</button>
+            <button type="button" class="btn btn-secondary" id="btn-api-test-cfg">Tester la connexion</button>
+          </div>
+          <small>Aucune transaction n'est stockée sur Cloudflare : les opérations restent 100 % locales dans Mbongo.</small>
+        </div>
+      </details>
+
+      ${
+        configured
+          ? `
+        <div class="lr-grid">
+          <button type="button" class="btn btn-primary" id="btn-api-sync-all" ${
+            state.apiSyncing ? "disabled" : ""
+          }>${state.apiSyncing ? esc(state.apiSyncProgress || "Synchronisation…") : "Synchroniser maintenant"}</button>
+          <button type="button" class="btn btn-secondary" id="btn-api-connect-bank" ${
+            state.apiSyncing ? "disabled" : ""
+          }>Connecter une banque</button>
+        </div>
+        <small class="tnum">Dernière synchro : ${esc(lastSyncTxt)}</small>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;">
+          <h2>Banques connectées</h2>
+          <button type="button" class="btn btn-ghost" id="btn-api-refresh-conns" style="padding:4px 8px;font-size:0.78rem;">Actualiser</button>
+        </div>
+
+        ${
+          state.apiConnLoading && state.apiConnections === null
+            ? `<div class="banner"><small>Chargement des connexions…</small></div>`
+            : state.apiConnError
+            ? `<div class="banner bad-ring"><small class="bad">${esc(state.apiConnError)}</small></div>`
+            : conns.length === 0
+            ? `<div class="banner"><small>Aucune banque connectée sur le relais. Cliquez sur « Connecter une banque » (Caisse d'Épargne, N26…).</small></div>`
+            : `<div class="lr-list">
+                ${conns
+                  .map((c) => {
+                    const statusBadge = c.expired
+                      ? `<span class="lr-badge bad">Expiré</span>`
+                      : c.daysRemaining !== null && c.daysRemaining <= 14
+                      ? `<span class="lr-badge warn">Expire dans ${c.daysRemaining} j</span>`
+                      : c.daysRemaining !== null
+                      ? `<span class="lr-badge ok">Actif · ${c.daysRemaining} j</span>`
+                      : `<span class="lr-badge ok">Actif</span>`;
+                    const accs = Array.isArray(c.accounts) ? c.accounts : [];
+                    return `
+                      <div class="lr-card" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                          <div style="min-width:0;">
+                            <div class="item-title">${esc(c.aspspName)}</div>
+                            <small>${esc(c.country || "")} · ${accs.length} compte${accs.length > 1 ? "s" : ""}</small>
+                          </div>
+                          ${statusBadge}
+                        </div>
+                        ${
+                          accs.length
+                            ? `<div class="lr-list">
+                                ${accs
+                                  .map((a) => {
+                                    const localSrc = srcByStable.get(a.stableId);
+                                    const balAmt = localSrc?.balance?.amount;
+                                    return `
+                                      <div class="opt" style="padding:8px 10px;background:var(--bg);">
+                                        <div style="min-width:0;flex:1;">
+                                          <div style="font-weight:600;font-size:0.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(
+                                            localSrc?.account || a.name
+                                          )}</div>
+                                          <small class="tnum">${esc(a.ibanMasked || a.currency || "EUR")}${
+                                      localSrc
+                                        ? ` · ${localSrc.rows.length} op.${
+                                            localSrc.pendingRows?.length
+                                              ? ` · ${localSrc.pendingRows.length} en attente`
+                                              : ""
+                                          }`
+                                        : ""
+                                    }</small>
+                                        </div>
+                                        ${
+                                          balAmt !== undefined && balAmt !== null
+                                            ? `<div class="tnum" style="font-weight:700;font-size:0.88rem;flex-shrink:0;">${esc(
+                                                fmtAmount(Number(balAmt), isPriv)
+                                              )}</div>`
+                                            : ""
+                                        }
+                                      </div>
+                                    `;
+                                  })
+                                  .join("")}
+                              </div>`
+                            : ""
+                        }
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+                          <button type="button" class="btn btn-secondary" data-api-renew="${esc(
+                            c.id
+                          )}" data-api-country="${esc(c.country || "FR")}" style="padding:6px 10px;font-size:0.8rem;">Renouveler</button>
+                          <button type="button" class="btn btn-ghost" data-api-disconnect="${esc(
+                            c.id
+                          )}" data-api-bank="${esc(
+                      c.aspspName
+                    )}" style="padding:6px 10px;font-size:0.8rem;color:var(--bad);">Déconnecter</button>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>`
+        }
+
+        ${
+          apiSources.length
+            ? `<div style="margin-top:4px;">
+                <h2 style="margin-bottom:8px;">Comptes synchronisés (local)</h2>
+                <div class="lr-list">
+                  ${apiSources
+                    .map((s) => {
+                      const acc = s.account || "Compte principal";
+                      const accOpts = Array.from(new Set([...getAllKnownAccounts(), acc]));
+                      const pdngCnt = Array.isArray(s.pendingRows) ? s.pendingRows.length : 0;
+                      return `
+                        <div class="opt" style="flex-wrap:wrap;gap:8px;">
+                          <div style="min-width:0;flex:1;">
+                            <div class="item-title">${esc(s.name)}</div>
+                            <small class="tnum">${s.rows.length} opération${s.rows.length > 1 ? "s" : ""}${
+                        pdngCnt > 0 ? ` · ${pdngCnt} en attente` : ""
+                      }</small>
+                          </div>
+                          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                            ${
+                              s.isManual
+                                ? `<span class="lr-badge">Manuel</span>`
+                                : `<select data-source-account="${esc(s.id)}" aria-label="Compte pour ${esc(
+                                    s.name
+                                  )}" style="width:auto;padding:6px 28px 6px 10px;font-size:0.82rem;">
+                                    ${accOpts
+                                      .map(
+                                        (a) =>
+                                          `<option value="${esc(a)}" ${a === acc ? "selected" : ""}>${esc(a)}</option>`
+                                      )
+                                      .join("")}
+                                    <option value="__NEW__">+ Nouveau compte…</option>
+                                  </select>`
+                            }
+                            <button class="btn btn-ghost btn-icon" data-del-source="${esc(s.id)}" title="Supprimer localement">${ICONS.trash}</button>
+                          </div>
+                        </div>
+                      `;
+                    })
+                    .join("")}
+                </div>
+              </div>`
+            : ""
+        }
+      `
+          : ""
+      }
+      ${embedded ? `</div>` : `</section>`}
+  `;
+}
+
 function renderSettings() {
+  const mode = getDataMode();
+  const csvSources = state.sources.filter((s) => s.kind !== "api");
+  const apiSources = state.sources.filter((s) => s.kind === "api");
   const theme = state.prefs.theme || "auto";
   const expCats = getCategories("exp", state.prefs, false);
   const incCats = getCategories("inc", state.prefs, false);
@@ -1931,61 +2710,112 @@ function renderSettings() {
   const ruleCat = expCats.includes(state.ruleEditCat) ? state.ruleEditCat : (expCats[0] || "");
   const customKws = (ruleCat && customRules[ruleCat]) || [];
 
+  const csvBodyHtml = `
+    <div class="opt">
+      <span>Compte par défaut à l'import</span>
+      <select id="import-account-select" style="width:auto;">
+        ${Array.from(new Set([...getAllKnownAccounts(), state.prefs.defaultImportAccount || "Compte principal"]))
+          .map(
+            (a) =>
+              `<option value="${esc(a)}" ${
+                a === (state.prefs.defaultImportAccount || "Compte principal") ? "selected" : ""
+              }>${esc(a)}</option>`
+          )
+          .join("")}
+      </select>
+    </div>
+    <div class="lr-dropzone" id="settings-dropzone" role="button" tabindex="0">
+      ${ICONS.upload}
+      <div style="font-weight:600;">Ajouter des relevés bancaires (.csv)</div>
+      <small>Détection automatique UTF-8 / Windows-1252, séparateur et colonnes</small>
+      <input type="file" accept="*/*" multiple id="settings-file-input" style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none;" />
+    </div>
+
+    ${
+      csvSources.length
+        ? `<div class="lr-list">
+            ${csvSources
+              .map((s) => {
+                const acc = s.account || (s.isManual ? "Espèces" : "Compte principal");
+                const accOpts = Array.from(new Set([...getAllKnownAccounts(), acc]));
+                return `
+              <div class="opt" style="flex-wrap:wrap;gap:8px;">
+                <div style="min-width:0;flex:1;">
+                  <div class="item-title">${esc(s.name)}</div>
+                  <small class="tnum">${s.rows.length} opération${s.rows.length > 1 ? "s" : ""}</small>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                  ${
+                    s.isManual
+                      ? `<span class="lr-badge">Manuel</span>`
+                      : `<select data-source-account="${esc(s.id)}" aria-label="Compte pour ${esc(s.name)}" style="width:auto;padding:6px 28px 6px 10px;font-size:0.82rem;">
+                          ${accOpts.map((a) => `<option value="${esc(a)}" ${a === acc ? "selected" : ""}>${esc(a)}</option>`).join("")}
+                          <option value="__NEW__">+ Nouveau compte…</option>
+                        </select>`
+                  }
+                  <button class="btn btn-ghost btn-icon" data-del-source="${esc(s.id)}" title="Supprimer">${ICONS.trash}</button>
+                </div>
+              </div>
+            `;
+              })
+              .join("")}
+          </div>`
+        : ""
+    }
+  `;
+
   return `
     <section class="lr-section">
-      <h2>Importer des CSV</h2>
-      <div class="opt">
-        <span>Compte par défaut à l'import</span>
-        <select id="import-account-select" style="width:auto;">
-          ${Array.from(new Set([...getAllKnownAccounts(), state.prefs.defaultImportAccount || "Compte principal"]))
-            .map(
-              (a) =>
-                `<option value="${esc(a)}" ${
-                  a === (state.prefs.defaultImportAccount || "Compte principal") ? "selected" : ""
-                }>${esc(a)}</option>`
-            )
-            .join("")}
-        </select>
+      <h2>Mode de données</h2>
+      <div class="lr-mode-switch" role="group" aria-label="Source de données active">
+        <button type="button" class="lr-mode-btn ${mode === "csv" ? "active" : ""}" data-set-mode="csv">
+          <span>Mode CSV</span>
+          <small>${csvSources.length} source${csvSources.length > 1 ? "s" : ""}</small>
+        </button>
+        <button type="button" class="lr-mode-btn ${mode === "api" ? "active" : ""}" data-set-mode="api">
+          <span>Mode API</span>
+          <small>${apiSources.length} compte${apiSources.length > 1 ? "s" : ""}</small>
+        </button>
       </div>
-      <div class="lr-dropzone" id="settings-dropzone" role="button" tabindex="0">
-        ${ICONS.upload}
-        <div style="font-weight:600;">Ajouter des relevés bancaires (.csv)</div>
-        <small>Détection automatique UTF-8 / Windows-1252, séparateur et colonnes</small>
-        <input type="file" accept="*/*" multiple id="settings-file-input" style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none;" />
-      </div>
-
-      ${
-        state.sources.length
-          ? `<div class="lr-list">
-              ${state.sources
-                .map((s) => {
-                  const acc = s.account || (s.isManual ? "Espèces" : "Compte principal");
-                  const accOpts = Array.from(new Set([...getAllKnownAccounts(), acc]));
-                  return `
-                <div class="opt" style="flex-wrap:wrap;gap:8px;">
-                  <div style="min-width:0;flex:1;">
-                    <div class="item-title">${esc(s.name)}</div>
-                    <small class="tnum">${s.rows.length} opération${s.rows.length > 1 ? "s" : ""}</small>
-                  </div>
-                  <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-                    ${
-                      s.isManual
-                        ? `<span class="lr-badge">Manuel</span>`
-                        : `<select data-source-account="${esc(s.id)}" aria-label="Compte pour ${esc(s.name)}" style="width:auto;padding:6px 28px 6px 10px;font-size:0.82rem;">
-                            ${accOpts.map((a) => `<option value="${esc(a)}" ${a === acc ? "selected" : ""}>${esc(a)}</option>`).join("")}
-                            <option value="__NEW__">+ Nouveau compte…</option>
-                          </select>`
-                    }
-                    <button class="btn btn-ghost btn-icon" data-del-source="${esc(s.id)}" title="Supprimer">${ICONS.trash}</button>
-                  </div>
-                </div>
-              `;
-                })
-                .join("")}
-            </div>`
-          : ""
-      }
+      <small>Les deux modes restent séparés sans doublons et partagent vos catégories, règles et budgets.</small>
     </section>
+
+    ${
+      mode === "api"
+        ? `
+      ${renderApiSettingsSection(apiSources, false)}
+      <section class="lr-section">
+        <h2>Relevés CSV (Mode CSV)</h2>
+        <details class="lr-card" id="csv-settings-details" style="padding:14px 16px;" ${state._csvSettingsOpen ? "open" : ""}>
+          <summary style="cursor:pointer;font-weight:600;list-style:none;display:flex;justify-content:space-between;align-items:center;">
+            <span>Gérer les fichiers CSV</span>
+            <small class="tnum">${csvSources.length} fichier${csvSources.length > 1 ? "s" : ""}</small>
+          </summary>
+          <div style="margin-top:12px;display:flex;flex-direction:column;gap:10px;">
+            ${csvBodyHtml}
+          </div>
+        </details>
+      </section>
+    `
+        : `
+      <section class="lr-section">
+        <h2>Importer des CSV</h2>
+        ${csvBodyHtml}
+      </section>
+      <section class="lr-section">
+        <h2>Connexion bancaire (Mode API)</h2>
+        <details class="lr-card" id="api-section-details" style="padding:14px 16px;" ${state._apiSectionOpen ? "open" : ""}>
+          <summary style="cursor:pointer;font-weight:600;list-style:none;display:flex;justify-content:space-between;align-items:center;">
+            <span>Relais Cloudflare · Enable Banking</span>
+            <span class="lr-badge ${isApiConfigured() ? "ok" : ""}">${isApiConfigured() ? "Configuré" : "Optionnel"}</span>
+          </summary>
+          <div style="margin-top:12px;display:flex;flex-direction:column;gap:12px;">
+            ${renderApiSettingsSection(apiSources, true)}
+          </div>
+        </details>
+      </section>
+    `
+    }
 
     <section class="lr-section">
       <h2>Apparence LaRuche</h2>
@@ -2196,7 +3026,7 @@ function renderSettings() {
           : `<small style="text-align:center;display:block;">Pour installer : Chrome Android → menu ⋮ → « Ajouter à l'écran d'accueil » → « Installer » (iOS : Partager → Sur l'écran d'accueil)</small>`
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v40</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v41</small>
     </section>
   `;
 }
@@ -2541,7 +3371,7 @@ function openTxModal(tx) {
   if (txAccSel) {
     txAccSel.onchange = async () => {
       const nextAcc = txAccSel.value;
-      const manualSrc = state.sources.find((s) => s.id === "manual-entries");
+      const manualSrc = state.sources.find((s) => s.id === getManualSourceId() || s.id === tx.sourceId);
       if (!manualSrc) return;
       const row = manualSrc.rows.find((r) => r.ref === tx.ref);
       if (!row) return;
@@ -2696,13 +3526,14 @@ function openTxModal(tx) {
 }
 
 async function deleteManualTx(tx) {
-  const manualSrc = state.sources.find((s) => s.id === "manual-entries");
+  const manualId = tx.sourceId || getManualSourceId();
+  const manualSrc = state.sources.find((s) => s.id === manualId);
   if (!manualSrc) return;
   const prevSrc = JSON.parse(JSON.stringify(manualSrc));
   const prevPrefs = clonePrefs();
   manualSrc.rows = manualSrc.rows.filter((r) => r.ref !== tx.ref);
   if (manualSrc.rows.length === 0) {
-    await deleteSource("manual-entries");
+    await deleteSource(manualId);
   } else {
     await saveSource(manualSrc);
   }
@@ -2832,14 +3663,18 @@ function openManualTxModal() {
       account: accEl.value || "Espèces",
     };
 
-    const existing = state.sources.find((s) => s.id === "manual-entries") || {
-      id: "manual-entries",
+    const manualId = getManualSourceId();
+    const manualKind = getDataMode() === "api" ? "api" : "csv";
+    const existing = state.sources.find((s) => s.id === manualId) || {
+      id: manualId,
+      kind: manualKind,
       name: "Saisie manuelle",
       account: "Espèces",
       isManual: true,
       importedAt: new Date().toISOString(),
       rows: [],
     };
+    existing.kind = manualKind;
     existing.rows.push(row);
     await saveSource(existing);
 
@@ -3030,6 +3865,12 @@ function openNewAccountModal(sourceId) {
     const src = state.sources.find((s) => s.id === sourceId);
     if (src) {
       src.account = res.name;
+      if (src.kind === "api" && src.stableId) {
+        state.prefs.apiConfig = state.prefs.apiConfig || {};
+        state.prefs.apiConfig.accountNames = state.prefs.apiConfig.accountNames || {};
+        state.prefs.apiConfig.accountNames[src.stableId] = res.name;
+        savePrefs(state.prefs);
+      }
       await saveSource(src);
       state.sources = await getAllSources();
     }
@@ -3488,6 +4329,148 @@ function bindViewEvents() {
   setupDrop("empty-dropzone", "empty-file-input");
   setupDrop("settings-dropzone", "settings-file-input");
 
+  const btnOpenPending = document.getElementById("btn-open-pending");
+  if (btnOpenPending) {
+    btnOpenPending.onclick = openPendingModal;
+  }
+
+  const btnEmptyApiCfg = document.getElementById("btn-empty-api-cfg");
+  if (btnEmptyApiCfg) {
+    btnEmptyApiCfg.onclick = () => {
+      state.tab = "settings";
+      state._apiConfigOpen = true;
+      render();
+    };
+  }
+  const btnEmptyApiConnect = document.getElementById("btn-empty-api-connect");
+  if (btnEmptyApiConnect) {
+    btnEmptyApiConnect.onclick = () => openConnectBankModal();
+  }
+  const btnEmptyApiSync = document.getElementById("btn-empty-api-sync");
+  if (btnEmptyApiSync) {
+    btnEmptyApiSync.onclick = () => runApiSync();
+  }
+  const btnEmptySwitchCsv = document.getElementById("btn-empty-switch-csv");
+  if (btnEmptySwitchCsv) {
+    btnEmptySwitchCsv.onclick = () => setDataMode("csv");
+  }
+
+  document.querySelectorAll("[data-set-mode]").forEach((btn) => {
+    btn.onclick = () => setDataMode(btn.dataset.setMode);
+  });
+
+  const apiConfigDetails = document.getElementById("api-config-details");
+  if (apiConfigDetails) {
+    apiConfigDetails.ontoggle = () => {
+      state._apiConfigOpen = apiConfigDetails.open;
+    };
+  }
+  const apiSectionDetails = document.getElementById("api-section-details");
+  if (apiSectionDetails) {
+    apiSectionDetails.ontoggle = () => {
+      state._apiSectionOpen = apiSectionDetails.open;
+    };
+  }
+  const csvSettingsDetails = document.getElementById("csv-settings-details");
+  if (csvSettingsDetails) {
+    csvSettingsDetails.ontoggle = () => {
+      state._csvSettingsOpen = csvSettingsDetails.open;
+    };
+  }
+
+  const saveApiCfgFromInputs = () => {
+    const urlInput = document.getElementById("api-worker-url");
+    const tokenInput = document.getElementById("api-worker-token");
+    const workerUrl = normalizeWorkerUrl(urlInput?.value || "");
+    const token = String(tokenInput?.value || "").trim();
+    if (!token) throw new Error("Saisissez votre jeton secret (API_TOKEN).");
+    state.prefs.apiConfig = {
+      ...getApiConfig(),
+      workerUrl,
+      token,
+    };
+    savePrefs(state.prefs);
+    updateHeader();
+    return state.prefs.apiConfig;
+  };
+
+  const btnApiSaveCfg = document.getElementById("btn-api-save-cfg");
+  if (btnApiSaveCfg) {
+    btnApiSaveCfg.onclick = () => {
+      try {
+        saveApiCfgFromInputs();
+        state._apiConfigOpen = false;
+        render();
+        refreshApiConnections(true);
+        toast("Configuration API enregistrée");
+      } catch (err) {
+        toast(err.message || "Configuration invalide");
+      }
+    };
+  }
+
+  const btnApiTestCfg = document.getElementById("btn-api-test-cfg");
+  if (btnApiTestCfg) {
+    btnApiTestCfg.onclick = async () => {
+      try {
+        const cfg = saveApiCfgFromInputs();
+        btnApiTestCfg.disabled = true;
+        btnApiTestCfg.textContent = "Test…";
+        const res = await testWorkerHealth(cfg);
+        if (res.ok) {
+          state._apiConfigOpen = false;
+          toast(`Relais OK (${res.connectionsCount || 0} connexion${(res.connectionsCount || 0) > 1 ? "s" : ""})`);
+          await refreshApiConnections(true);
+        } else {
+          toast(res.privateKeyError || "Relais incomplet (vérifiez les secrets Cloudflare)");
+        }
+      } catch (err) {
+        toast(err.message || "Échec du test de connexion");
+      } finally {
+        btnApiTestCfg.disabled = false;
+        btnApiTestCfg.textContent = "Tester la connexion";
+      }
+    };
+  }
+
+  const btnApiSyncAll = document.getElementById("btn-api-sync-all");
+  if (btnApiSyncAll) {
+    btnApiSyncAll.onclick = () => runApiSync();
+  }
+
+  const btnApiConnectBank = document.getElementById("btn-api-connect-bank");
+  if (btnApiConnectBank) {
+    btnApiConnectBank.onclick = () => openConnectBankModal();
+  }
+
+  const btnApiRefreshConns = document.getElementById("btn-api-refresh-conns");
+  if (btnApiRefreshConns) {
+    btnApiRefreshConns.onclick = () => refreshApiConnections(false);
+  }
+
+  document.querySelectorAll("[data-api-renew]").forEach((btn) => {
+    btn.onclick = () => {
+      openConnectBankModal(btn.dataset.apiRenew, btn.dataset.apiCountry || "FR");
+    };
+  });
+
+  document.querySelectorAll("[data-api-disconnect]").forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.apiDisconnect;
+      const bank = btn.dataset.apiBank || "cette banque";
+      if (!window.confirm(`Déconnecter ${bank} du relais Cloudflare ? (L'historique local déjà synchronisé sera conservé sauf suppression manuelle.)`)) {
+        return;
+      }
+      try {
+        await disconnectBank(getApiConfig(), id);
+        toast(`${bank} déconnectée`);
+        await refreshApiConnections(true);
+      } catch (err) {
+        toast(err.message || "Erreur lors de la déconnexion");
+      }
+    };
+  });
+
   document.querySelectorAll("[data-source-account]").forEach((el) => {
     el.onchange = async () => {
       const srcId = el.dataset.sourceAccount;
@@ -3498,6 +4481,12 @@ function bindViewEvents() {
       const src = state.sources.find((s) => s.id === srcId);
       if (src) {
         src.account = el.value;
+        if (src.kind === "api" && src.stableId) {
+          state.prefs.apiConfig = state.prefs.apiConfig || {};
+          state.prefs.apiConfig.accountNames = state.prefs.apiConfig.accountNames || {};
+          state.prefs.apiConfig.accountNames[src.stableId] = el.value;
+          savePrefs(state.prefs);
+        }
         await saveSource(src);
         state.sources = await getAllSources();
         rebuild();
@@ -3508,10 +4497,11 @@ function bindViewEvents() {
 
   document.querySelectorAll("[data-del-source]").forEach((el) => {
     el.onclick = async () => {
+      const src = state.sources.find((s) => s.id === el.dataset.delSource);
       await deleteSource(el.dataset.delSource);
       state.sources = await getAllSources();
       rebuild();
-      toast("Fichier supprimé");
+      toast(src?.kind === "api" ? "Compte local supprimé" : "Fichier supprimé");
     };
   });
 
@@ -3795,10 +4785,11 @@ function bindViewEvents() {
         }
         await Promise.all([
           fetch("./index.html", { cache: "reload" }).catch(() => {}),
-          fetch("./manifest.json?v=40", { cache: "reload" }).catch(() => {}),
+          fetch("./manifest.json?v=41", { cache: "reload" }).catch(() => {}),
           fetch("./sw.js", { cache: "reload" }).catch(() => {}),
           fetch("./css/laruche.css", { cache: "reload" }).catch(() => {}),
           fetch("./js/app.js", { cache: "reload" }).catch(() => {}),
+          fetch("./js/api.js", { cache: "reload" }).catch(() => {}),
           fetch("./js/engine.js", { cache: "reload" }).catch(() => {}),
           fetch("./js/store.js", { cache: "reload" }).catch(() => {}),
           fetch("./js/csv.js", { cache: "reload" }).catch(() => {}),
@@ -3815,6 +4806,7 @@ function bindViewEvents() {
     btnClear.onclick = async () => {
       await clearAllSources();
       state.sources = [];
+      state.pendingTxs = [];
       rebuild();
       toast("Toutes les données ont été effacées");
     };
@@ -3889,13 +4881,28 @@ async function init() {
   }
 
   let hiddenAt = 0;
-  document.addEventListener("visibilitychange", () => {
+  document.addEventListener("visibilitychange", async () => {
     if (document.hidden) {
       hiddenAt = Date.now();
-    } else if (isPinEnabled() && !isPinScreenOpen() && hiddenAt && Date.now() - hiddenAt > 60000) {
+      return;
+    }
+    if (isPinEnabled() && !isPinScreenOpen() && hiddenAt && Date.now() - hiddenAt > 60000) {
       openPinScreen({ mode: "unlock" });
     }
+    if (state._apiAwaitReturn && isApiConfigured()) {
+      state._apiAwaitReturn = false;
+      const conns = await refreshApiConnections(true);
+      if (Array.isArray(conns) && conns.length) {
+        toast("Connexions bancaires actualisées");
+      }
+    }
   });
+
+  const btnSyncApi = document.getElementById("btn-sync-api");
+  if (btnSyncApi) {
+    btnSyncApi.innerHTML = ICONS.refresh;
+    btnSyncApi.onclick = () => runApiSync();
+  }
 
   const btnAddManual = document.getElementById("btn-add-manual");
   if (btnAddManual) {
@@ -3952,6 +4959,10 @@ async function init() {
   state.sources = await getAllSources();
   rebuild();
   updateInstallUI();
+
+  if (getDataMode() === "api" && isApiConfigured()) {
+    refreshApiConnections(true);
+  }
 }
 
 init();

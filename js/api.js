@@ -1,0 +1,320 @@
+/**
+ * Client frontend Mbongo pour le relais bancaire Cloudflare (Enable Banking).
+ * Gère la communication HTTP sécurisée, la pagination, la fusion cumulative
+ * des opérations comptabilisées (BOOK) et l'isolation des opérations en attente (PDNG).
+ */
+import { foldText } from "./csv.js";
+
+export class ApiClientError extends Error {
+  constructor(message, { status = 0, code = "API_ERROR" } = {}) {
+    super(message);
+    this.name = "ApiClientError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function normalizeWorkerUrl(rawUrl) {
+  const trimmed = String(rawUrl || "").trim().replace(/\/+$/, "");
+  if (!trimmed) {
+    throw new ApiClientError("URL du relais Cloudflare manquante.", { code: "MISSING_URL" });
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new ApiClientError("URL du relais invalide.", { code: "INVALID_URL" });
+  }
+  const isLocal = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+  if (parsed.protocol !== "https:" && !(isLocal && parsed.protocol === "http:")) {
+    throw new ApiClientError("L'URL du relais doit utiliser HTTPS.", { code: "INSECURE_URL" });
+  }
+  return `${parsed.origin}${parsed.pathname === "/" ? "" : parsed.pathname}`.replace(/\/+$/, "");
+}
+
+export async function apiRequest(
+  apiConfig,
+  path,
+  { method = "GET", body = undefined, fetchImpl = fetch } = {}
+) {
+  const baseUrl = normalizeWorkerUrl(apiConfig?.workerUrl);
+  const token = String(apiConfig?.token || "").trim();
+  if (!token) {
+    throw new ApiClientError("Jeton secret (API_TOKEN) manquant.", { code: "MISSING_TOKEN" });
+  }
+
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/json",
+  };
+  let payload;
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    payload = JSON.stringify(body);
+  }
+
+  let res;
+  try {
+    res = await fetchImpl(`${baseUrl}${path}`, {
+      method,
+      headers,
+      body: payload,
+    });
+  } catch {
+    throw new ApiClientError(
+      "Impossible de joindre le relais Cloudflare (vérifiez l'URL, le réseau ou CORS).",
+      { code: "NETWORK_ERROR" }
+    );
+  }
+
+  let data = null;
+  const text = await res.text().catch(() => "");
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  }
+
+  if (!res.ok) {
+    const code = data?.errorCode || data?.code || `HTTP_${res.status}`;
+    let msg = data?.message;
+    if (res.status === 401) {
+      msg = "Jeton secret invalide (401). Vérifiez API_TOKEN.";
+    } else if (res.status === 410 || code === "EXPIRED_SESSION") {
+      msg = msg || "Consentement bancaire expiré. Veuillez renouveler la connexion.";
+    } else if (res.status === 429) {
+      msg = "Limite bancaire atteinte (~4 synchronisations par jour et par compte). Réessayez plus tard.";
+    } else if (!msg) {
+      msg = `Erreur relais API (${res.status})`;
+    }
+    throw new ApiClientError(msg, { status: res.status, code });
+  }
+
+  return data || {};
+}
+
+export async function testWorkerHealth(apiConfig, fetchImpl = fetch) {
+  return apiRequest(apiConfig, "/health", { fetchImpl });
+}
+
+export async function fetchBanks(apiConfig, country = "FR", fetchImpl = fetch) {
+  const cc = encodeURIComponent(String(country || "FR").toUpperCase());
+  return apiRequest(apiConfig, `/banks?country=${cc}`, { fetchImpl });
+}
+
+export async function startBankConnect(apiConfig, payload, fetchImpl = fetch) {
+  return apiRequest(apiConfig, "/connect", {
+    method: "POST",
+    body: payload,
+    fetchImpl,
+  });
+}
+
+export async function fetchConnections(apiConfig, fetchImpl = fetch) {
+  return apiRequest(apiConfig, "/connections", { fetchImpl });
+}
+
+export async function disconnectBank(apiConfig, connectionId, fetchImpl = fetch) {
+  return apiRequest(apiConfig, `/connections/${encodeURIComponent(connectionId)}`, {
+    method: "DELETE",
+    fetchImpl,
+  });
+}
+
+export async function syncAccountAllPages(
+  apiConfig,
+  { connectionId, accountUid, dateFrom = null, full = false, onPage = null },
+  fetchImpl = fetch
+) {
+  const allBooked = [];
+  const allPending = [];
+  let activeDateFrom = dateFrom;
+  let activeStrategy = null;
+  let continuationKey = null;
+  let balance = null;
+  let accountMeta = null;
+  let bankName = "";
+  let syncedAt = new Date().toISOString();
+  let batches = 0;
+  const maxClientBatches = 8;
+
+  while (batches < maxClientBatches) {
+    batches++;
+    const res = await apiRequest(
+      apiConfig,
+      "/sync",
+      {
+        method: "POST",
+        body: {
+          connectionId,
+          accountUid,
+          dateFrom: activeDateFrom,
+          full,
+          strategy: activeStrategy,
+          continuationKey,
+          includeBalance: batches === 1,
+        },
+        fetchImpl,
+      }
+    );
+
+    if (Array.isArray(res.booked)) allBooked.push(...res.booked);
+    if (Array.isArray(res.pending)) allPending.push(...res.pending);
+    if (batches === 1 && res.balance) balance = res.balance;
+    if (res.account) accountMeta = res.account;
+    if (res.bankName) bankName = res.bankName;
+    if (res.syncedAt) syncedAt = res.syncedAt;
+
+    if (typeof onPage === "function") {
+      onPage({ batches, bookedCount: allBooked.length, pendingCount: allPending.length });
+    }
+
+    if (!res.continuationKey) {
+      break;
+    }
+    if (res.effectiveDateFrom !== undefined) activeDateFrom = res.effectiveDateFrom;
+    if (res.effectiveStrategy) activeStrategy = res.effectiveStrategy;
+    continuationKey = res.continuationKey;
+  }
+
+  return {
+    connectionId,
+    bankName,
+    account: accountMeta,
+    booked: allBooked,
+    pending: allPending,
+    balance,
+    syncedAt,
+  };
+}
+
+function normalizeRowShape(r) {
+  return {
+    date: String(r.date || "").slice(0, 10),
+    label: String(r.label || "").trim(),
+    amount: Math.round(Number(r.amount || 0) * 100) / 100,
+    bankCat: String(r.bankCat || ""),
+    ref: String(r.ref || "").trim(),
+    currency: String(r.currency || "EUR"),
+  };
+}
+
+export function mergeBookedRows(existingRows = [], incomingRows = []) {
+  const byKey = new Map();
+
+  const addBatch = (rows, overwriteExisting) => {
+    const fpCounts = new Map();
+    for (const raw of rows) {
+      if (!raw || !raw.date || !Number.isFinite(Number(raw.amount))) continue;
+      const row = normalizeRowShape(raw);
+      let key;
+      if (row.ref) {
+        key = `ref:${row.ref}`;
+      } else {
+        const fpBase = `${row.date}|${row.amount.toFixed(2)}|${foldText(row.label)}`;
+        const occ = fpCounts.get(fpBase) || 0;
+        fpCounts.set(fpBase, occ + 1);
+        key = `fp:${fpBase}|${occ}`;
+      }
+      if (!byKey.has(key) || overwriteExisting) {
+        byKey.set(key, row);
+      }
+    }
+  };
+
+  addBatch(existingRows, false);
+  addBatch(incomingRows, true);
+
+  return Array.from(byKey.values()).sort((a, b) =>
+    a.date < b.date ? 1 : a.date > b.date ? -1 : 0
+  );
+}
+
+export function reconcilePendingRows(bookedRows = [], incomingPending = []) {
+  const bookedRefs = new Set(
+    bookedRows.map((r) => String(r?.ref || "").trim()).filter(Boolean)
+  );
+  const byKey = new Map();
+  const fpCounts = new Map();
+
+  for (const raw of incomingPending) {
+    if (!raw || !raw.date || !Number.isFinite(Number(raw.amount))) continue;
+    const row = normalizeRowShape(raw);
+    if (row.ref && bookedRefs.has(row.ref)) continue;
+
+    let key;
+    if (row.ref) {
+      key = `ref:${row.ref}`;
+    } else {
+      const fpBase = `${row.date}|${row.amount.toFixed(2)}|${foldText(row.label)}`;
+      const occ = fpCounts.get(fpBase) || 0;
+      fpCounts.set(fpBase, occ + 1);
+      key = `fp:${fpBase}|${occ}`;
+    }
+    byKey.set(key, row);
+  }
+
+  return Array.from(byKey.values()).sort((a, b) =>
+    a.date < b.date ? 1 : a.date > b.date ? -1 : 0
+  );
+}
+
+export function computeSyncDateFrom(existingSource) {
+  const rows = existingSource?.rows || [];
+  if (!rows.length) {
+    return { full: true, dateFrom: null };
+  }
+  let maxDate = "";
+  for (const r of rows) {
+    if (r?.date && r.date > maxDate) maxDate = r.date;
+  }
+  if (!maxDate || !/^\d{4}-\d{2}-\d{2}$/.test(maxDate)) {
+    return { full: true, dateFrom: null };
+  }
+  const dt = new Date(`${maxDate}T00:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() - 7);
+  return {
+    full: false,
+    dateFrom: dt.toISOString().slice(0, 10),
+  };
+}
+
+export function buildApiSourceRecord(existingSource, syncResult, customAccountName = "") {
+  const stableId =
+    syncResult.account?.stableId ||
+    existingSource?.stableId ||
+    syncResult.account?.uid ||
+    "default";
+  const bankName = syncResult.bankName || existingSource?.bankName || "";
+  const rawAccName = syncResult.account?.name || "Compte bancaire";
+  const account =
+    String(customAccountName || "").trim() ||
+    existingSource?.account ||
+    (bankName && !rawAccName.toLowerCase().includes(bankName.toLowerCase())
+      ? `${bankName} · ${rawAccName}`
+      : rawAccName);
+
+  const mergedBooked = mergeBookedRows(existingSource?.rows || [], syncResult.booked || []);
+  const reconciledPending = reconcilePendingRows(mergedBooked, syncResult.pending || []);
+  const syncedAt = syncResult.syncedAt || new Date().toISOString();
+
+  return {
+    id: `api:${stableId}`,
+    kind: "api",
+    stableId,
+    connectionId: syncResult.connectionId,
+    accountUid: syncResult.account?.uid || existingSource?.accountUid || "",
+    bankName,
+    ibanMasked: syncResult.account?.ibanMasked || existingSource?.ibanMasked || "",
+    currency: syncResult.account?.currency || existingSource?.currency || "EUR",
+    name: bankName ? `${bankName} · ${rawAccName}` : rawAccName,
+    account,
+    importedAt: syncedAt,
+    lastSyncedAt: syncedAt,
+    balance: syncResult.balance ?? existingSource?.balance ?? null,
+    rows: mergedBooked,
+    pendingRows: reconciledPending,
+  };
+}
