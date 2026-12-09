@@ -13,7 +13,9 @@ import {
   addCategory,
   addKeywordRule,
   buildDataset,
+  canonicalCatKey,
   categoryMonthlySeries,
+  computeAccountBreakdown,
   computeForecast,
   computeSummary,
   computeUpcomingCalendar,
@@ -110,6 +112,95 @@ function getAllKnownAccounts() {
       ...(state.prefs.accounts || []),
     ])
   );
+}
+
+function getManagedAccounts() {
+  const fromSources = state.sources.map((s) => s.account).filter(Boolean);
+  const list = Array.from(
+    new Set([
+      ...(state.dataset.allAccounts || []),
+      ...fromSources,
+      ...(state.prefs.accounts || []),
+    ])
+  );
+  if (!list.length) list.push("Compte principal");
+  return list.sort((a, b) => a.localeCompare(b, "fr"));
+}
+
+function addManagedAccount(rawName) {
+  const name = String(rawName || "").trim().replace(/\s+/g, " ");
+  if (!name) return { ok: false, error: "Saisissez un nom de compte." };
+  const key = canonicalCatKey(name);
+  const existing = getManagedAccounts();
+  const dup = existing.find((a) => canonicalCatKey(a) === key);
+  if (dup) return { ok: false, error: `Le compte « ${dup} » existe déjà.` };
+  state.prefs.accounts = Array.from(new Set([...(state.prefs.accounts || []), name]));
+  savePrefs(state.prefs);
+  return { ok: true, name };
+}
+
+async function renameManagedAccount(oldName, rawNewName) {
+  const newName = String(rawNewName || "").trim().replace(/\s+/g, " ");
+  if (!newName) return { ok: false, error: "Saisissez un nom de compte." };
+  if (newName === oldName) return { ok: true, name: newName, unchanged: true };
+  const key = canonicalCatKey(newName);
+  const dup = getManagedAccounts().find((a) => a !== oldName && canonicalCatKey(a) === key);
+  if (dup) return { ok: false, error: `Le compte « ${dup} » existe déjà.` };
+
+  state.prefs.accounts = (state.prefs.accounts || []).map((a) => (a === oldName ? newName : a));
+  if (!state.prefs.accounts.includes(newName)) state.prefs.accounts.push(newName);
+  if (state.prefs.defaultImportAccount === oldName) state.prefs.defaultImportAccount = newName;
+  if (state.selectedAccount === oldName) state.selectedAccount = newName;
+  savePrefs(state.prefs);
+
+  for (const s of state.sources) {
+    let changed = false;
+    if ((s.account || "Compte principal") === oldName) {
+      s.account = newName;
+      changed = true;
+    }
+    if (Array.isArray(s.rows)) {
+      for (const r of s.rows) {
+        if (r.account === oldName) {
+          r.account = newName;
+          changed = true;
+        }
+      }
+    }
+    if (changed) await saveSource(s);
+  }
+  state.sources = await getAllSources();
+  return { ok: true, name: newName };
+}
+
+async function deleteManagedAccount(accName, targetAcc) {
+  const fallback = targetAcc && targetAcc !== accName ? targetAcc : "Compte principal";
+  const prevPrefs = clonePrefs();
+  const prevSources = JSON.parse(JSON.stringify(state.sources));
+
+  state.prefs.accounts = (state.prefs.accounts || []).filter((a) => a !== accName);
+  if (state.prefs.defaultImportAccount === accName) state.prefs.defaultImportAccount = fallback;
+  if (state.selectedAccount === accName) state.selectedAccount = "ALL";
+  savePrefs(state.prefs);
+
+  for (const s of state.sources) {
+    let changed = false;
+    if ((s.account || "Compte principal") === accName) {
+      s.account = fallback;
+      changed = true;
+    }
+    if (Array.isArray(s.rows)) {
+      for (const r of s.rows) {
+        if (r.account === accName) {
+          r.account = fallback;
+          changed = true;
+        }
+      }
+    }
+    if (changed) await saveSource(s);
+  }
+  state.sources = await getAllSources();
+  return { ok: true, prevPrefs, prevSources };
 }
 
 function getFilteredTransactions(respectTabFilters = true) {
@@ -830,6 +921,7 @@ function rebuild() {
 
 async function handleFiles(fileList) {
   let added = 0;
+  const importAcc = state.prefs.defaultImportAccount || "Compte principal";
   for (const file of fileList) {
     try {
       const buf = await file.arrayBuffer();
@@ -838,6 +930,7 @@ async function handleFiles(fileList) {
       await saveSource({
         id,
         name: file.name,
+        account: importAcc,
         importedAt: new Date().toISOString(),
         rows,
       });
@@ -856,7 +949,7 @@ async function handleFiles(fileList) {
     state.sources = await getAllSources();
     state._userPickedAll = false;
     rebuild();
-    toast(`${added} fichier${added > 1 ? "s" : ""} importé${added > 1 ? "s" : ""}`);
+    toast(`${added} fichier${added > 1 ? "s" : ""} importé${added > 1 ? "s" : ""} (${importAcc})`);
   }
 }
 
@@ -924,7 +1017,8 @@ function openMappingModal(buffer, id, fileName, headers, guess) {
     };
     try {
       const { rows } = parseBankCSV(buffer, fileName, custom);
-      await saveSource({ id, name: fileName, importedAt: new Date().toISOString(), rows });
+      const importAcc = state.prefs.defaultImportAccount || "Compte principal";
+      await saveSource({ id, name: fileName, account: importAcc, importedAt: new Date().toISOString(), rows });
       closeModal();
       state.sources = await getAllSources();
       state._userPickedAll = false;
@@ -1204,6 +1298,39 @@ function renderOverview() {
       </div>
     </section>
 
+    ${(() => {
+      if (state.selectedAccount !== "ALL" || (state.dataset.allAccounts || []).length <= 1) return "";
+      const accRows = computeAccountBreakdown(state.dataset.txs, state.selectedMonth, state.prefs);
+      if (accRows.length <= 1) return "";
+      return `
+        <section class="lr-section">
+          <h2>Par compte</h2>
+          <div class="lr-list">
+            ${accRows
+              .map(
+                (a) => `
+              <div class="item" data-account="${esc(a.name)}">
+                <div class="item-left">
+                  <div style="min-width:0;">
+                    <div class="item-title">${esc(a.name)}</div>
+                    <small class="tnum"><span class="ok">+${esc(fmtAmount(a.inc, isPriv))}</span> · <span class="bad">−${esc(
+                      fmtAmount(a.exp, isPriv)
+                    )}</span> · ${a.count} op.</small>
+                  </div>
+                </div>
+                <div class="item-right">
+                  <div class="item-amount ${a.balance >= 0 ? "ok" : "bad"}">${esc(fmtAmount(a.balance, isPriv, true))}</div>
+                  <small>Solde</small>
+                </div>
+              </div>
+            `
+              )
+              .join("")}
+          </div>
+        </section>
+      `;
+    })()}
+
     ${
       upcomingSubs.length
         ? `
@@ -1433,7 +1560,11 @@ function renderTransactions() {
 
 function renderSubscriptions() {
   const isPriv = !!state.prefs.private;
-  const subs = state.dataset.subscriptions;
+  const scopedTxs = getScopedTxs();
+  const subs =
+    state.selectedAccount === "ALL"
+      ? state.dataset.subscriptions
+      : state.dataset.subscriptions.filter((x) => x.account === state.selectedAccount);
   const activeSubs = subs.filter((x) => x.active);
   const monthlyTotal = activeSubs.reduce((s, x) => s + (x.monthlyCost ?? x.amount), 0);
   const annualTotal = activeSubs.reduce((s, x) => s + (x.annualCost ?? x.amount * 12), 0);
@@ -1444,9 +1575,10 @@ function renderSubscriptions() {
       <button class="lr-chip ${state.subsSubTab === "cal" ? "active" : ""}" data-subs-tab="cal">Calendrier</button>
       <button class="lr-chip ${state.subsSubTab === "sim" ? "active" : ""}" data-subs-tab="sim">Simulateur d'économies</button>
     </div>
+    ${renderAccountBar()}
   `;
 
-  const annualRenewals = getUpcomingAnnualRenewals(subs, state.dataset.txs, null, 30);
+  const annualRenewals = getUpcomingAnnualRenewals(subs, scopedTxs, null, 30);
   const annualBanner = annualRenewals.length
     ? `<div class="banner warn-ring" style="flex-direction:column;align-items:stretch;gap:6px;">
         <h2 style="color:#f59e0b;">Renouvellements annuels (≤ 30 j)</h2>
@@ -1466,7 +1598,7 @@ function renderSubscriptions() {
     : "";
 
   if (state.subsSubTab === "cal") {
-    const cal = computeUpcomingCalendar(state.dataset.txs, subs, null, state.calMonth);
+    const cal = computeUpcomingCalendar(scopedTxs, subs, null, state.calMonth);
     const [cy, cm] = cal.month.split("-").map(Number);
     const fullMonths = [
       "Janvier", "Février", "Mars", "Avril", "Mai", "Juin",
@@ -1787,6 +1919,19 @@ function renderSettings() {
   return `
     <section class="lr-section">
       <h2>Importer des CSV</h2>
+      <div class="opt">
+        <span>Compte par défaut à l'import</span>
+        <select id="import-account-select" style="width:auto;">
+          ${Array.from(new Set([...getAllKnownAccounts(), state.prefs.defaultImportAccount || "Compte principal"]))
+            .map(
+              (a) =>
+                `<option value="${esc(a)}" ${
+                  a === (state.prefs.defaultImportAccount || "Compte principal") ? "selected" : ""
+                }>${esc(a)}</option>`
+            )
+            .join("")}
+        </select>
+      </div>
       <div class="lr-dropzone" id="settings-dropzone" role="button" tabindex="0">
         ${ICONS.upload}
         <div style="font-weight:600;">Ajouter des relevés bancaires (.csv)</div>
@@ -1863,6 +2008,54 @@ function renderSettings() {
             </div>`
       }
     </section>
+
+    ${(() => {
+      const managedAccounts = getManagedAccounts();
+      const accCounts = new Map();
+      for (const t of state.dataset.txs) {
+        accCounts.set(t.account, (accCounts.get(t.account) || 0) + 1);
+      }
+      return `
+        <section class="lr-section">
+          <h2>Comptes</h2>
+          <details class="lr-card" id="accounts-details" style="padding:14px 16px;" ${state._accountsOpen ? "open" : ""}>
+            <summary style="cursor:pointer;font-weight:600;list-style:none;display:flex;justify-content:space-between;align-items:center;">
+              <span>Gérer les comptes</span>
+              <small class="tnum">${managedAccounts.length} compte${managedAccounts.length > 1 ? "s" : ""}</small>
+            </summary>
+            <div style="margin-top:12px;display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;gap:8px;">
+                <input type="text" id="accmgr-new-input" placeholder="Nouveau compte (ex. Compte joint, Revolut…)" />
+                <button class="btn btn-primary" id="accmgr-add-btn" type="button" style="flex-shrink:0;">Ajouter</button>
+              </div>
+              <div class="lr-list">
+                ${managedAccounts
+                  .map((acc) => {
+                    const cnt = accCounts.get(acc) || 0;
+                    return `
+                      <div class="opt" style="padding:10px 12px;">
+                        <div style="min-width:0;flex:1;">
+                          <div class="item-title">${esc(acc)}</div>
+                          <small class="tnum">${cnt} opération${cnt > 1 ? "s" : ""}</small>
+                        </div>
+                        <div style="display:flex;gap:4px;flex-shrink:0;">
+                          <button type="button" class="btn btn-ghost btn-icon" data-acc-rename="${esc(acc)}" title="Renommer" aria-label="Renommer ${esc(acc)}">${ICONS.edit}</button>
+                          ${
+                            managedAccounts.length > 1
+                              ? `<button type="button" class="btn btn-ghost btn-icon" data-acc-delete="${esc(acc)}" title="Supprimer" aria-label="Supprimer ${esc(acc)}">${ICONS.trash}</button>`
+                              : ""
+                          }
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>
+            </div>
+          </details>
+        </section>
+      `;
+    })()}
 
     <section class="lr-section">
       <h2>Catégories</h2>
@@ -1988,7 +2181,7 @@ function renderSettings() {
           : `<small style="text-align:center;display:block;">Pour installer : Chrome Android → menu ⋮ → « Ajouter à l'écran d'accueil » → « Installer » (iOS : Partager → Sur l'écran d'accueil)</small>`
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v37</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v38</small>
     </section>
   `;
 }
@@ -2199,7 +2392,7 @@ function openTxModal(tx) {
       <div class="lr-card" style="padding:10px 12px;border-radius:14px;">
         <h2>Date</h2>
         <div class="tnum" style="font-weight:600;margin-top:2px;">${esc(tx.date.split("-").reverse().join("/"))}</div>
-        <small>${esc(tx.sourceName)}</small>
+        <small id="modal-tx-account-meta">${esc(tx.account)} · ${esc(tx.sourceName)}</small>
       </div>
       <div class="lr-card" style="padding:10px 12px;border-radius:14px;">
         <h2>Occurrences</h2>
@@ -2249,6 +2442,19 @@ function openTxModal(tx) {
       </div>
       ${tx.bankCat ? `<small style="display:block;margin-top:4px;">Catégorie banque : ${esc(tx.bankCat)}</small>` : ""}
     </div>
+
+    ${
+      tx.isManual
+        ? `<div>
+            <h2 style="margin-bottom:6px;">Compte</h2>
+            <select id="modal-tx-account">
+              ${getManagedAccounts()
+                .map((a) => `<option value="${esc(a)}" ${a === tx.account ? "selected" : ""}>${esc(a)}</option>`)
+                .join("")}
+            </select>
+          </div>`
+        : ""
+    }
 
     <div>
       <h2 style="margin-bottom:6px;">Tags</h2>
@@ -2313,6 +2519,25 @@ function openTxModal(tx) {
     delManualBtn.onclick = async () => {
       await deleteManualTx(tx);
       closeModal();
+    };
+  }
+
+  const txAccSel = document.getElementById("modal-tx-account");
+  if (txAccSel) {
+    txAccSel.onchange = async () => {
+      const nextAcc = txAccSel.value;
+      const manualSrc = state.sources.find((s) => s.id === "manual-entries");
+      if (!manualSrc) return;
+      const row = manualSrc.rows.find((r) => r.ref === tx.ref);
+      if (!row) return;
+      row.account = nextAcc;
+      await saveSource(manualSrc);
+      state.sources = await getAllSources();
+      tx.account = nextAcc;
+      const metaEl = document.getElementById("modal-tx-account-meta");
+      if (metaEl) metaEl.textContent = `${nextAcc} · ${tx.sourceName}`;
+      rebuild();
+      toast(`Compte : ${nextAcc}`);
     };
   }
 
@@ -2781,23 +3006,21 @@ function openNewAccountModal(sourceId) {
   input.focus();
 
   const submit = async () => {
-    const name = input.value.trim().replace(/\s+/g, " ");
-    if (!name) {
-      toast("Saisissez un nom de compte");
+    const res = addManagedAccount(input.value);
+    if (!res.ok) {
+      toast(res.error);
       input.focus();
       return;
     }
-    state.prefs.accounts = Array.from(new Set([...(state.prefs.accounts || []), name]));
-    savePrefs(state.prefs);
     const src = state.sources.find((s) => s.id === sourceId);
     if (src) {
-      src.account = name;
+      src.account = res.name;
       await saveSource(src);
       state.sources = await getAllSources();
     }
     closeModal();
     rebuild();
-    toast(`Compte « ${name} » associé`);
+    toast(`Compte « ${res.name} » associé`);
   };
 
   document.getElementById("new-account-cancel").onclick = () => {
@@ -2810,6 +3033,111 @@ function openNewAccountModal(sourceId) {
       e.preventDefault();
       submit();
     }
+  };
+}
+
+function openRenameAccountModal(accName) {
+  const modal = document.getElementById("modal-content");
+  modal.innerHTML = `
+    <div>
+      <h2>Renommer le compte</h2>
+      <div style="font-weight:700;margin-top:4px;">${esc(accName)}</div>
+      <small>Tous les relevés et opérations manuelles associés suivront automatiquement.</small>
+    </div>
+    <div>
+      <small>Nouveau nom</small>
+      <input type="text" id="rename-acc-input" value="${esc(accName)}" style="margin-top:4px;" />
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button class="btn btn-secondary" id="rename-acc-cancel" type="button">Annuler</button>
+      <button class="btn btn-primary" id="rename-acc-save" type="button">Enregistrer</button>
+    </div>
+  `;
+  openModal();
+
+  const input = document.getElementById("rename-acc-input");
+  input.focus();
+  input.select();
+
+  const submit = async () => {
+    const res = await renameManagedAccount(accName, input.value);
+    if (!res.ok) {
+      toast(res.error);
+      input.focus();
+      return;
+    }
+    closeModal();
+    if (!res.unchanged) {
+      state._accountsOpen = true;
+      rebuild();
+      toast(`Compte renommé en « ${res.name} »`);
+    }
+  };
+
+  document.getElementById("rename-acc-cancel").onclick = closeModal;
+  document.getElementById("rename-acc-save").onclick = submit;
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submit();
+    }
+  };
+}
+
+function openDeleteAccountModal(accName) {
+  const others = getManagedAccounts().filter((a) => a !== accName);
+  if (!others.length) {
+    toast("Impossible de supprimer le seul compte");
+    return;
+  }
+  const affectedCount = state.dataset.txs.filter((t) => t.account === accName).length;
+  const modal = document.getElementById("modal-content");
+  modal.innerHTML = `
+    <div>
+      <h2>Supprimer le compte</h2>
+      <div style="font-weight:700;margin-top:4px;">${esc(accName)}</div>
+      <small>
+        ${
+          affectedCount
+            ? `${affectedCount} opération${affectedCount > 1 ? "s" : ""} associée${affectedCount > 1 ? "s" : ""} sera${affectedCount > 1 ? "ont" : ""} déplacée${affectedCount > 1 ? "s" : ""} vers le compte choisi ci-dessous.`
+            : "Aucune opération n'est actuellement associée à ce compte."
+        }
+      </small>
+    </div>
+    ${
+      affectedCount
+        ? `<div>
+            <small>Réaffecter les opérations vers</small>
+            <select id="del-acc-target" style="margin-top:4px;">
+              ${others.map((a) => `<option value="${esc(a)}">${esc(a)}</option>`).join("")}
+            </select>
+          </div>`
+        : ""
+    }
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button class="btn btn-secondary" id="del-acc-cancel" type="button">Annuler</button>
+      <button class="btn btn-danger" id="del-acc-confirm" type="button">Supprimer</button>
+    </div>
+  `;
+  openModal();
+
+  document.getElementById("del-acc-cancel").onclick = closeModal;
+  document.getElementById("del-acc-confirm").onclick = async () => {
+    const target = document.getElementById("del-acc-target")?.value || others[0];
+    const { prevPrefs, prevSources } = await deleteManagedAccount(accName, target);
+    closeModal();
+    state._accountsOpen = true;
+    rebuild();
+    toast(`Compte « ${accName} » supprimé`, async () => {
+      state.prefs = prevPrefs;
+      savePrefs(state.prefs);
+      for (const s of prevSources) {
+        await saveSource(s);
+      }
+      state.sources = await getAllSources();
+      state._accountsOpen = true;
+      rebuild();
+    });
   };
 }
 
@@ -3250,6 +3578,50 @@ function bindViewEvents() {
     btnExportCsv.onclick = () => exportTransactionsCSV(getFilteredTransactions(true));
   }
 
+  const importAccSel = document.getElementById("import-account-select");
+  if (importAccSel) {
+    importAccSel.onchange = (e) => {
+      state.prefs.defaultImportAccount = e.target.value;
+      savePrefs(state.prefs);
+      toast(`Compte d'import : ${e.target.value}`);
+    };
+  }
+
+  const accountsDetails = document.getElementById("accounts-details");
+  if (accountsDetails) {
+    accountsDetails.ontoggle = () => {
+      state._accountsOpen = accountsDetails.open;
+    };
+  }
+  const accMgrInput = document.getElementById("accmgr-new-input");
+  const accMgrAdd = document.getElementById("accmgr-add-btn");
+  if (accMgrAdd && accMgrInput) {
+    const addNewAcc = () => {
+      const res = addManagedAccount(accMgrInput.value);
+      if (!res.ok) {
+        toast(res.error);
+        accMgrInput.focus();
+        return;
+      }
+      state._accountsOpen = true;
+      rebuild();
+      toast(`Compte « ${res.name} » ajouté`);
+    };
+    accMgrAdd.onclick = addNewAcc;
+    accMgrInput.onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addNewAcc();
+      }
+    };
+  }
+  document.querySelectorAll("[data-acc-rename]").forEach((el) => {
+    el.onclick = () => openRenameAccountModal(el.dataset.accRename);
+  });
+  document.querySelectorAll("[data-acc-delete]").forEach((el) => {
+    el.onclick = () => openDeleteAccountModal(el.dataset.accDelete);
+  });
+
   const catsDetails = document.getElementById("cats-details");
   if (catsDetails) {
     catsDetails.ontoggle = () => {
@@ -3408,7 +3780,7 @@ function bindViewEvents() {
         }
         await Promise.all([
           fetch("./index.html", { cache: "reload" }).catch(() => {}),
-          fetch("./manifest.json?v=37", { cache: "reload" }).catch(() => {}),
+          fetch("./manifest.json?v=38", { cache: "reload" }).catch(() => {}),
           fetch("./sw.js", { cache: "reload" }).catch(() => {}),
           fetch("./css/laruche.css", { cache: "reload" }).catch(() => {}),
           fetch("./js/app.js", { cache: "reload" }).catch(() => {}),

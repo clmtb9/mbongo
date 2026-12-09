@@ -652,6 +652,7 @@ function addDaysISO(isoDate, days) {
       norm: last.norm,
       label: last.label,
       category: last.category,
+      account: last.account,
       amount: refAmt,
       annualCost: refAmt * perYear,
       monthlyCost: (refAmt * perYear) / 12,
@@ -824,6 +825,28 @@ export function computeSummary(txs, selectedMonth, prefs = {}) {
     savingsRate,
     categories,
   };
+}
+
+export function computeAccountBreakdown(txs, selectedMonth, prefs = {}) {
+  const scoped = selectedMonth === "ALL" ? txs : txs.filter((t) => t.month === selectedMonth);
+  const map = new Map();
+  for (const t of scoped) {
+    const acc = t.account || "Compte principal";
+    if (!map.has(acc)) map.set(acc, { name: acc, inc: 0, exp: 0, count: 0 });
+    const row = map.get(acc);
+    row.count++;
+    if (t.internalTransfer) continue;
+    if (t.flow === "exp" && !isSavingsCategory(t.category, prefs)) {
+      row.exp += Math.abs(t.amount);
+    } else if (t.flow === "inc" && t.refundCat) {
+      row.exp = Math.max(0, row.exp - t.amount);
+    } else if (t.flow === "inc") {
+      row.inc += t.amount;
+    }
+  }
+  return Array.from(map.values())
+    .map((r) => ({ ...r, balance: r.inc - r.exp }))
+    .sort((a, b) => b.exp - a.exp || a.name.localeCompare(b.name, "fr"));
 }
 
 export function monthlySeries(txs, prefs = {}) {
