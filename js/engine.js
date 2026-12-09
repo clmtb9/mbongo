@@ -2,6 +2,7 @@
  * Moteur métier Mbongo : normalisation, catégorisation, détection d'abonnements et KPIs.
  */
 import { foldText } from "./csv.js";
+import { DEFAULT_CATEGORY_ICONS, inferCategoryIconId, isValidCategoryIconId } from "./icons.js";
 
 export const DEFAULT_EXPENSE_RULES = {
   "Épargne/Virements internes": [
@@ -127,7 +128,7 @@ export function getCategories(flow, prefs = {}, includeFallback = false) {
   return cats;
 }
 
-function findOriginalDefaultKey(flow, currentName, prefs = {}) {
+export function findOriginalDefaultKey(flow, currentName, prefs = {}) {
   const defaults = flow === "exp" ? DEFAULT_EXPENSE_RULES : DEFAULT_INCOME_RULES;
   const deleted = new Set(flow === "exp" ? (prefs.deletedExpenseCats || []) : (prefs.deletedIncomeCats || []));
   const renamed = prefs.renamedDefaults || {};
@@ -136,6 +137,43 @@ function findOriginalDefaultKey(flow, currentName, prefs = {}) {
     if ((renamed[defCat] || defCat) === currentName) return defCat;
   }
   return null;
+}
+
+export function resolveCategoryIconId(
+  category,
+  flow = "exp",
+  prefs = {},
+  { isInternalTransfer = false } = {}
+) {
+  if (isInternalTransfer) return "arrow";
+  const cat = String(category || "").trim();
+  if (!cat || cat === DEFAULT_FALLBACK_EXPENSE || cat === DEFAULT_FALLBACK_INCOME) {
+    return "arrow";
+  }
+  const saved = prefs?.categoryIcons?.[cat];
+  if (saved && isValidCategoryIconId(saved)) {
+    return saved;
+  }
+  const origDef =
+    findOriginalDefaultKey(flow, cat, prefs) ||
+    findOriginalDefaultKey(flow === "exp" ? "inc" : "exp", cat, prefs);
+  if (origDef && origDef in DEFAULT_CATEGORY_ICONS) {
+    return DEFAULT_CATEGORY_ICONS[origDef];
+  }
+  return inferCategoryIconId(cat);
+}
+
+export function setCategoryIcon(prefs, catName, iconId) {
+  const name = String(catName || "").trim();
+  if (!name) return false;
+  prefs.categoryIcons = prefs.categoryIcons && typeof prefs.categoryIcons === "object" ? prefs.categoryIcons : {};
+  if (!iconId || iconId === "auto") {
+    delete prefs.categoryIcons[name];
+    return true;
+  }
+  if (!isValidCategoryIconId(iconId)) return false;
+  prefs.categoryIcons[name] = iconId;
+  return true;
 }
 
 export function hasModifiedDefaultCategories(flow, prefs = {}) {
@@ -240,7 +278,7 @@ export function addKeywordRule(prefs, cat, rawKw) {
   return { ok: true, kw };
 }
 
-export function addCategory(prefs, flow, rawName) {
+export function addCategory(prefs, flow, rawName, iconId = "") {
   const name = String(rawName || "").trim().replace(/\s+/g, " ");
   if (!name) return { ok: false, error: "Saisissez un nom de catégorie." };
   const conflict = findCategoryConflict(prefs, flow, name, null);
@@ -249,6 +287,10 @@ export function addCategory(prefs, flow, rawName) {
   const ruleKey = flow === "exp" ? "rules" : "incomeRules";
   prefs[ruleKey] = prefs[ruleKey] || {};
   prefs[ruleKey][name] = [];
+  if (iconId && isValidCategoryIconId(iconId)) {
+    prefs.categoryIcons = prefs.categoryIcons && typeof prefs.categoryIcons === "object" ? prefs.categoryIcons : {};
+    prefs.categoryIcons[name] = iconId;
+  }
   return { ok: true, name };
 }
 
@@ -282,6 +324,11 @@ export function renameCategory(prefs, flow, oldName, rawNewName) {
     for (const [k, v] of Object.entries(prefs.corrections)) {
       if (v === oldName) prefs.corrections[k] = newName;
     }
+  }
+
+  if (prefs.categoryIcons && oldName in prefs.categoryIcons) {
+    prefs.categoryIcons[newName] = prefs.categoryIcons[oldName];
+    delete prefs.categoryIcons[oldName];
   }
 
   if (flow === "exp") {
@@ -318,6 +365,10 @@ export function deleteCategory(prefs, flow, catName, targetCat = "", currentTxs 
 
   if (prefs[ruleKey] && catName in prefs[ruleKey]) {
     delete prefs[ruleKey][catName];
+  }
+
+  if (prefs.categoryIcons && catName in prefs.categoryIcons) {
+    delete prefs.categoryIcons[catName];
   }
 
   prefs.corrections = prefs.corrections || {};

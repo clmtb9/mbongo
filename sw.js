@@ -1,4 +1,4 @@
-const CACHE_NAME = "mbongo-pwa-v45";
+const CACHE_NAME = "mbongo-pwa-v46";
 const ASSETS = [
   "./",
   "./index.html",
@@ -20,7 +20,8 @@ const ASSETS = [
   "./js/api.js",
   "./js/store.js",
   "./js/csv.js",
-  "./js/engine.js"
+  "./js/engine.js",
+  "./js/icons.js"
 ];
 
 self.addEventListener("install", (event) => {

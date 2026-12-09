@@ -52,9 +52,19 @@ import {
   isSavingsCategory,
   monthlySeries,
   renameCategory,
+  resolveCategoryIconId,
   restoreDefaultCategories,
+  setCategoryIcon,
   setMerchantAlias,
 } from "./engine.js";
+import {
+  ARROW_IN_SVG,
+  ARROW_OUT_SVG,
+  CATEGORY_ICON_BANK,
+  getCategoryIconMeta,
+  getCategoryIconSvg,
+  inferCategoryIconId,
+} from "./icons.js";
 
 // Icônes SVG inline LaRuche (stroke="currentColor", stroke-width="2", round)
 const ICONS = {
@@ -66,8 +76,8 @@ const ICONS = {
   eyeOff: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M1 1l22 22"/></svg>',
   sun: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>',
   moon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
-  in: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>',
-  out: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>',
+  in: ARROW_IN_SVG,
+  out: ARROW_OUT_SVG,
   upload: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>',
   trash: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
   edit: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>',
@@ -84,6 +94,38 @@ const ICONS = {
   bank: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M3 10h18"/><path d="M5 6l7-3 7 3"/><path d="M4 10v11"/><path d="M20 10v11"/><path d="M8 14v3"/><path d="M12 14v3"/><path d="M16 14v3"/></svg>',
   link: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
 };
+
+function getTxIconSvg(tx) {
+  const iconId = resolveCategoryIconId(tx?.category, tx?.flow || "exp", state.prefs, {
+    isInternalTransfer: Boolean(tx?.internalTransfer),
+  });
+  return getCategoryIconSvg(iconId, tx?.flow || "exp");
+}
+
+function renderTxIconHtml(tx, { extraClass = "", style = "", id = "" } = {}) {
+  const cls = ["item-icon", tx?.flow === "inc" ? "in" : "", extraClass].filter(Boolean).join(" ");
+  return `<span${id ? ` id="${esc(id)}"` : ""} class="${cls}"${
+    style ? ` style="${esc(style)}"` : ""
+  }>${getTxIconSvg(tx)}</span>`;
+}
+
+function renderCatIconSvg(catName, flow = "exp") {
+  const iconId = resolveCategoryIconId(catName, flow, state.prefs);
+  return getCategoryIconSvg(iconId, flow);
+}
+
+function renderIconBankGridHtml({ selectedId = "arrow", flow = "exp", dataAttr = "data-pick-icon" } = {}) {
+  return `<div class="lr-icon-grid" role="listbox" aria-label="Banque de symboles">
+    ${CATEGORY_ICON_BANK.map((item) => {
+      const active = item.id === selectedId;
+      return `<button type="button" class="lr-icon-choice ${active ? "active" : ""}" ${dataAttr}="${esc(
+        item.id
+      )}" title="${esc(item.label)}" aria-label="${esc(item.label)}" aria-selected="${
+        active ? "true" : "false"
+      }">${getCategoryIconSvg(item.id, flow)}</button>`;
+    }).join("")}
+  </div>`;
+}
 
 function isStandalonePWA() {
   return (
@@ -765,6 +807,8 @@ const state = {
   simInclHousing: false,
   simChecked: new Set(),
   catMgrFlow: "exp",
+  catMgrNewIcon: "",
+  _catMgrIconPickerOpen: false,
   apiConnections: null,
   apiConnLoading: false,
   apiConnError: null,
@@ -2345,7 +2389,7 @@ function renderOverview() {
             (sub) => `
           <div class="item" data-sub-norm="${esc(sub.norm)}">
             <div class="item-left">
-              <span class="item-icon">${ICONS.out}</span>
+              <span class="item-icon">${renderCatIconSvg(sub.category, "exp")}</span>
               <div style="min-width:0;">
                 <div class="item-title">${esc(sub.label)}</div>
                 <small class="tnum">Prévu le ${esc(sub.nextDate.split("-").reverse().join("/"))} · ${esc(
@@ -2383,9 +2427,12 @@ function renderOverview() {
               : "";
             return `
               <div class="lr-card" style="padding:12px 14px;cursor:pointer;" data-cat-filter="${esc(cat.name)}">
-                <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
-                  <span style="font-weight:600;">${esc(cat.name)}</span>
-                  <span class="tnum" style="font-weight:700;">${esc(fmtAmount(cat.total, isPriv))}</span>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;font-weight:600;">
+                    <span class="lr-cat-inline-icon">${renderCatIconSvg(cat.name, "exp")}</span>
+                    <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(cat.name)}</span>
+                  </span>
+                  <span class="tnum" style="font-weight:700;flex-shrink:0;">${esc(fmtAmount(cat.total, isPriv))}</span>
                 </div>
                 <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-top:2px;flex-wrap:wrap;">
                   <small>${cat.pct.toFixed(0)} % des dépenses${
@@ -2420,7 +2467,7 @@ function renderOverview() {
                   (t) => `
                 <div class="item" data-tx-id="${esc(t.id)}">
                   <div class="item-left">
-                    <span class="item-icon bad">${ICONS.out}</span>
+                    ${renderTxIconHtml(t, { extraClass: "bad" })}
                     <div style="min-width:0;">
                       <div class="item-title">${esc(t.label)}</div>
                       <small>${esc(t.date.split("-").reverse().join("/"))} · ${esc(t.category)}</small>
@@ -2527,7 +2574,7 @@ function renderTransactions() {
                     ${
                       state.batchMode
                         ? `<input type="checkbox" ${isSel ? "checked" : ""} style="width:18px;height:18px;pointer-events:none;flex-shrink:0;" />`
-                        : `<span class="item-icon ${t.flow === "inc" ? "in" : ""}">${t.flow === "inc" ? ICONS.in : ICONS.out}</span>`
+                        : renderTxIconHtml(t)
                     }
                     <div style="min-width:0;">
                       <div class="item-title">${esc(t.label)}</div>
@@ -3653,10 +3700,32 @@ function renderSettings() {
             <button type="button" class="lr-chip ${catFlow === "exp" ? "active" : ""}" data-catmgr-flow="exp">Dépenses (${expCats.length})</button>
             <button type="button" class="lr-chip ${catFlow === "inc" ? "active" : ""}" data-catmgr-flow="inc">Revenus (${incCats.length})</button>
           </div>
-          <div style="display:flex;gap:8px;">
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button type="button" class="item-icon clickable ${catFlow === "inc" ? "in" : ""}" id="catmgr-icon-btn" title="Choisir un symbole" aria-label="Choisir un symbole pour la nouvelle catégorie" aria-expanded="${
+              state._catMgrIconPickerOpen ? "true" : "false"
+            }">${getCategoryIconSvg(state.catMgrNewIcon || "arrow", catFlow)}</button>
             <input type="text" id="catmgr-new-input" placeholder="Nouvelle catégorie (${catFlow === "inc" ? "revenu" : "dépense"})…" />
             <button class="btn btn-primary" id="catmgr-add-btn" type="button" style="flex-shrink:0;">Ajouter</button>
           </div>
+          ${
+            state._catMgrIconPickerOpen
+              ? `<div id="catmgr-icon-picker" class="lr-card" style="padding:10px 12px;border-radius:14px;background:var(--bg);display:flex;flex-direction:column;gap:8px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                    <small style="font-weight:600;color:var(--text);">Banque de symboles</small>
+                    <small>${
+                      state.catMgrNewIcon
+                        ? esc(getCategoryIconMeta(state.catMgrNewIcon).label)
+                        : "Auto selon le nom"
+                    }</small>
+                  </div>
+                  ${renderIconBankGridHtml({
+                    selectedId: state.catMgrNewIcon || "arrow",
+                    flow: catFlow,
+                    dataAttr: "data-catmgr-pick-icon",
+                  })}
+                </div>`
+              : ""
+          }
           <div class="lr-list">
             ${
               managedCats.length === 0
@@ -3666,12 +3735,19 @@ function renderSettings() {
                       const cnt = catCounts.get(cat) || 0;
                       return `
                         <div class="opt" style="padding:10px 12px;">
-                          <div style="min-width:0;flex:1;">
-                            <div class="item-title">${esc(cat)}</div>
-                            <small class="tnum">${cnt} opération${cnt > 1 ? "s" : ""}</small>
+                          <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+                            <button type="button" class="item-icon clickable ${
+                              catFlow === "inc" ? "in" : ""
+                            }" data-cat-edit="${esc(cat)}" title="Modifier le symbole ou le nom" aria-label="Modifier ${esc(
+                        cat
+                      )}">${renderCatIconSvg(cat, catFlow)}</button>
+                            <div style="min-width:0;flex:1;">
+                              <div class="item-title">${esc(cat)}</div>
+                              <small class="tnum">${cnt} opération${cnt > 1 ? "s" : ""}</small>
+                            </div>
                           </div>
                           <div style="display:flex;gap:4px;flex-shrink:0;">
-                            <button type="button" class="btn btn-ghost btn-icon" data-cat-rename="${esc(cat)}" title="Renommer" aria-label="Renommer ${esc(cat)}">${ICONS.edit}</button>
+                            <button type="button" class="btn btn-ghost btn-icon" data-cat-rename="${esc(cat)}" title="Modifier nom et symbole" aria-label="Modifier ${esc(cat)}">${ICONS.edit}</button>
                             <button type="button" class="btn btn-ghost btn-icon" data-cat-delete="${esc(cat)}" title="Supprimer" aria-label="Supprimer ${esc(cat)}">${ICONS.trash}</button>
                           </div>
                         </div>
@@ -3804,22 +3880,36 @@ function renderSettings() {
           : `<small style="text-align:center;display:block;">Pour installer : Chrome Android → menu ⋮ → « Ajouter à l'écran d'accueil » → « Installer » (iOS : Partager → Sur l'écran d'accueil)</small>`
       }
       <button class="btn btn-secondary" id="btn-update-sw">Mettre à jour l'application (vider le cache)</button>
-      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v45</small>
+      <small style="text-align:center;display:block;margin-top:4px;">Mbongo PWA · v46</small>
     </section>
   `;
 }
 
 function openRenameCatModal(flow, catName) {
+  const initialIcon = resolveCategoryIconId(catName, flow, state.prefs);
+  let selectedIcon = initialIcon;
+
   const modal = document.getElementById("modal-content");
   modal.innerHTML = `
     <div>
-      <h2>Renommer la catégorie</h2>
+      <h2>Modifier la catégorie</h2>
       <div style="font-weight:700;margin-top:4px;">${esc(catName)}</div>
       <small>Les opérations, budgets, remboursements et règles associés suivront automatiquement.</small>
     </div>
     <div>
-      <small>Nouveau nom</small>
+      <small>Nom</small>
       <input type="text" id="rename-cat-input" value="${esc(catName)}" style="margin-top:4px;" />
+    </div>
+    <div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+        <small>Symbole</small>
+        <small id="rename-cat-icon-name">${esc(getCategoryIconMeta(selectedIcon).label)}</small>
+      </div>
+      ${renderIconBankGridHtml({
+        selectedId: selectedIcon,
+        flow,
+        dataAttr: "data-modal-cat-icon",
+      })}
     </div>
     <div style="display:flex;gap:8px;justify-content:flex-end;">
       <button class="btn btn-secondary" id="rename-cat-cancel" type="button">Annuler</button>
@@ -3827,6 +3917,21 @@ function openRenameCatModal(flow, catName) {
     </div>
   `;
   openModal();
+
+  const iconNameEl = document.getElementById("rename-cat-icon-name");
+  modal.querySelectorAll("[data-modal-cat-icon]").forEach((btn) => {
+    btn.onclick = () => {
+      selectedIcon = btn.dataset.modalCatIcon;
+      modal.querySelectorAll("[data-modal-cat-icon]").forEach((b) => {
+        const isAct = b.dataset.modalCatIcon === selectedIcon;
+        b.classList.toggle("active", isAct);
+        b.setAttribute("aria-selected", isAct ? "true" : "false");
+      });
+      if (iconNameEl) {
+        iconNameEl.textContent = getCategoryIconMeta(selectedIcon).label;
+      }
+    };
+  });
 
   const input = document.getElementById("rename-cat-input");
   input.focus();
@@ -3839,14 +3944,25 @@ function openRenameCatModal(flow, catName) {
       input.focus();
       return;
     }
-    if (!res.unchanged) {
-      if (state.categoryFilter === catName) state.categoryFilter = res.name;
-      if (state.ruleEditCat === catName) state.ruleEditCat = res.name;
+    const finalName = res.name;
+    const iconChanged = selectedIcon !== initialIcon;
+    if (iconChanged) {
+      setCategoryIcon(state.prefs, finalName, selectedIcon);
+    }
+    if (!res.unchanged || iconChanged) {
+      if (!res.unchanged) {
+        if (state.categoryFilter === catName) state.categoryFilter = finalName;
+        if (state.ruleEditCat === catName) state.ruleEditCat = finalName;
+      }
       savePrefs(state.prefs);
       state._catsOpen = true;
       closeModal();
       rebuild();
-      toast(`Catégorie renommée : ${res.name}`);
+      toast(
+        !res.unchanged
+          ? `Catégorie mise à jour : ${finalName}`
+          : `Symbole mis à jour : ${finalName}`
+      );
     } else {
       closeModal();
     }
@@ -3995,7 +4111,7 @@ function openTxModal(tx) {
   modal.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
       <div style="display:flex;align-items:flex-start;gap:10px;min-width:0;">
-        <span class="item-icon ${tx.flow === "inc" ? "in" : ""}" style="margin-top:2px;">${tx.flow === "inc" ? ICONS.in : ICONS.out}</span>
+        ${renderTxIconHtml(tx, { style: "margin-top:2px;", id: "modal-tx-icon" })}
         <div style="min-width:0;">
           <h2>Détail de l'opération</h2>
           <div id="modal-tx-title" style="font-weight:700;font-size:1.08rem;margin-top:3px;word-break:break-word;">${esc(tx.label)}</div>
@@ -4056,7 +4172,10 @@ function openTxModal(tx) {
             .map(
               (c) => `
             <button type="button" class="lr-cat-opt ${c === currentCat ? "active" : ""}" data-pick-cat="${esc(c)}">
-              <span>${esc(c)}</span>
+              <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;">
+                <span class="lr-cat-inline-icon">${renderCatIconSvg(c, tx.flow)}</span>
+                <span>${esc(c)}</span>
+              </span>
               ${c === currentCat ? ICONS.check : ""}
             </button>
           `
@@ -4215,7 +4334,10 @@ function openTxModal(tx) {
       .map(
         (c) => `
       <button type="button" class="lr-cat-opt ${c === currentCat ? "active" : ""}" data-pick-cat="${esc(c)}">
-        <span>${esc(c)}</span>
+        <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;">
+          <span class="lr-cat-inline-icon">${renderCatIconSvg(c, tx.flow)}</span>
+          <span>${esc(c)}</span>
+        </span>
         ${c === currentCat ? ICONS.check : ""}
       </button>
     `
@@ -4227,6 +4349,7 @@ function openTxModal(tx) {
   };
 
   const txTitleEl = document.getElementById("modal-tx-title");
+  const txIconEl = document.getElementById("modal-tx-icon");
   const rawLabelEl = document.getElementById("modal-raw-label");
   const aliasInput = document.getElementById("modal-alias-input");
   const aliasSaveBtn = document.getElementById("modal-alias-save");
@@ -4239,6 +4362,7 @@ function openTxModal(tx) {
     currentCat = fresh.category;
     activeAliasPattern = fresh.aliasPattern || "";
     if (txTitleEl) txTitleEl.textContent = fresh.label;
+    if (txIconEl) txIconEl.innerHTML = getTxIconSvg(fresh);
     if (rawLabelEl) {
       const showRaw = Boolean(fresh.rawLabel && fresh.rawLabel !== fresh.label);
       rawLabelEl.style.display = showRaw ? "block" : "none";
@@ -5756,6 +5880,24 @@ function bindViewEvents() {
   document.querySelectorAll("[data-catmgr-flow]").forEach((el) => {
     el.onclick = () => {
       state.catMgrFlow = el.dataset.catmgrFlow;
+      state.catMgrNewIcon = "";
+      state._catMgrIconPickerOpen = false;
+      state._catsOpen = true;
+      render();
+    };
+  });
+  const catMgrIconBtn = document.getElementById("catmgr-icon-btn");
+  if (catMgrIconBtn) {
+    catMgrIconBtn.onclick = () => {
+      state._catMgrIconPickerOpen = !state._catMgrIconPickerOpen;
+      state._catsOpen = true;
+      render();
+    };
+  }
+  document.querySelectorAll("[data-catmgr-pick-icon]").forEach((el) => {
+    el.onclick = () => {
+      state.catMgrNewIcon = el.dataset.catmgrPickIcon;
+      state._catMgrIconPickerOpen = false;
       state._catsOpen = true;
       render();
     };
@@ -5763,14 +5905,21 @@ function bindViewEvents() {
   const catMgrInput = document.getElementById("catmgr-new-input");
   const catMgrAdd = document.getElementById("catmgr-add-btn");
   if (catMgrAdd && catMgrInput) {
+    const flow = state.catMgrFlow === "inc" ? "inc" : "exp";
+    catMgrInput.oninput = () => {
+      if (!state.catMgrNewIcon && catMgrIconBtn) {
+        catMgrIconBtn.innerHTML = getCategoryIconSvg(inferCategoryIconId(catMgrInput.value), flow);
+      }
+    };
     const addNewCat = () => {
-      const flow = state.catMgrFlow === "inc" ? "inc" : "exp";
-      const res = addCategory(state.prefs, flow, catMgrInput.value);
+      const res = addCategory(state.prefs, flow, catMgrInput.value, state.catMgrNewIcon);
       if (!res.ok) {
         toast(res.error);
         catMgrInput.focus();
         return;
       }
+      state.catMgrNewIcon = "";
+      state._catMgrIconPickerOpen = false;
       savePrefs(state.prefs);
       state._catsOpen = true;
       rebuild();
@@ -5784,10 +5933,11 @@ function bindViewEvents() {
       }
     };
   }
-  document.querySelectorAll("[data-cat-rename]").forEach((el) => {
+  document.querySelectorAll("[data-cat-rename], [data-cat-edit]").forEach((el) => {
     el.onclick = () => {
       const flow = state.catMgrFlow === "inc" ? "inc" : "exp";
-      openRenameCatModal(flow, el.dataset.catRename);
+      const targetCat = el.dataset.catRename || el.dataset.catEdit;
+      if (targetCat) openRenameCatModal(flow, targetCat);
     };
   });
   document.querySelectorAll("[data-cat-delete]").forEach((el) => {

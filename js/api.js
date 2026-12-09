@@ -603,6 +603,7 @@ export const SYNCABLE_PREF_KEYS = [
   "accounts",
   "aliases",
   "budgets",
+  "categoryIcons",
   "corrections",
   "deletedExpenseCats",
   "deletedIncomeCats",

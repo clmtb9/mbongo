@@ -21,13 +21,25 @@ import {
   syncAccountAllPages,
 } from "../js/api.js";
 import {
+  addCategory,
   buildDataset,
   computeSummary,
   computeUpcomingCalendar,
+  deleteCategory,
   deleteMerchantAlias,
+  renameCategory,
+  resolveCategoryIconId,
   resolveMerchantAlias,
+  setCategoryIcon,
   setMerchantAlias,
 } from "../js/engine.js";
+import {
+  ARROW_IN_SVG,
+  ARROW_OUT_SVG,
+  CATEGORY_ICON_BANK,
+  getCategoryIconSvg,
+  inferCategoryIconId,
+} from "../js/icons.js";
 
 test("normalizeWorkerUrl enforces HTTPS (except localhost)", () => {
   assert.equal(
@@ -428,6 +440,7 @@ test("E2EE prefs sync encrypts/decrypts via AES-GCM, protects local secrets, and
     aliases: { "amzn mktp": "Amazon" },
     rules: { Alimentation: ["picard"] },
     budgets: { Alimentation: 450 },
+    categoryIcons: { Sport: "dumbbell" },
     subAccounts: { netflix: "N26 Espaces" },
     apiConfig: {
       workerUrl: "https://pc-worker.workers.dev",
@@ -488,6 +501,7 @@ test("E2EE prefs sync encrypts/decrypts via AES-GCM, protects local secrets, and
 
   assert.deepEqual(merged.aliases, { "amzn mktp": "Amazon" });
   assert.deepEqual(merged.budgets, { Alimentation: 450 });
+  assert.deepEqual(merged.categoryIcons, { Sport: "dumbbell" });
   assert.deepEqual(merged.subAccounts, { netflix: "N26 Espaces" });
   assert.deepEqual(merged.apiConfig.accountNames, { "st-n26-1": "N26 Espaces Vacances" });
   assert.deepEqual(merged.apiConfig.ignoredAccounts, ["st-n26-3"]);
@@ -561,4 +575,74 @@ test("computeUpcomingCalendar tracks source accounts and prefs.subAccounts overr
   const movedNetflix = calOverridden.upcomingItems.find((i) => i.norm === upcomingNetflix.norm);
   assert.equal(movedNetflix.account, "Caisse d'Épargne");
   assert.equal(movedNetflix.detectedAccount, "N26 Principal");
+});
+
+test("category icon bank and resolution rules keep arrows for uncategorized/transfers and symbols for categories", () => {
+  // 1. Bank validity: >= 30 unique icons, all valid SVG except "arrow"
+  assert.ok(CATEGORY_ICON_BANK.length >= 30);
+  const ids = new Set(CATEGORY_ICON_BANK.map((i) => i.id));
+  assert.equal(ids.size, CATEGORY_ICON_BANK.length, "Icon IDs must be unique");
+  assert.equal(CATEGORY_ICON_BANK[0].id, "arrow");
+  for (const item of CATEGORY_ICON_BANK) {
+    assert.ok(item.label);
+    if (item.id !== "arrow") {
+      assert.ok(item.svg && item.svg.startsWith("<svg"), `Icon ${item.id} must have valid SVG`);
+    }
+  }
+  assert.equal(getCategoryIconSvg("arrow", "exp"), ARROW_OUT_SVG);
+  assert.equal(getCategoryIconSvg("arrow", "inc"), ARROW_IN_SVG);
+  assert.notEqual(getCategoryIconSvg("cart", "exp"), ARROW_OUT_SVG);
+
+  // 2. Arrows preserved for internal transfers, empty, fallback, and savings transfers
+  const prefs = {};
+  assert.equal(resolveCategoryIconId("Alimentation", "exp", prefs, { isInternalTransfer: true }), "arrow");
+  assert.equal(resolveCategoryIconId("", "exp", prefs), "arrow");
+  assert.equal(resolveCategoryIconId("Autre", "exp", prefs), "arrow");
+  assert.equal(resolveCategoryIconId("Autres revenus", "inc", prefs), "arrow");
+  assert.equal(resolveCategoryIconId("Épargne/Virements internes", "exp", prefs), "arrow");
+  assert.equal(resolveCategoryIconId("Virements reçus/Épargne", "inc", prefs), "arrow");
+
+  // 3. Coherent symbols for all other default categories
+  assert.equal(resolveCategoryIconId("Alimentation", "exp", prefs), "cart");
+  assert.equal(resolveCategoryIconId("Logement/Énergie", "exp", prefs), "home");
+  assert.equal(resolveCategoryIconId("Restaurants/Sorties", "exp", prefs), "utensils");
+  assert.equal(resolveCategoryIconId("Transports", "exp", prefs), "car");
+  assert.equal(resolveCategoryIconId("Abonnements/High-Tech", "exp", prefs), "laptop");
+  assert.equal(resolveCategoryIconId("Santé", "exp", prefs), "med");
+  assert.equal(resolveCategoryIconId("Administratif/Impôts", "exp", prefs), "file-text");
+  assert.equal(resolveCategoryIconId("Frais bancaires", "exp", prefs), "bank");
+  assert.equal(resolveCategoryIconId("Salaires/Activité", "inc", prefs), "briefcase");
+  assert.equal(resolveCategoryIconId("Aides/Allocations", "inc", prefs), "shield");
+  assert.equal(resolveCategoryIconId("Remboursements", "inc", prefs), "rotate-ccw");
+
+  // 4. Keyword inference for new categories & arrow fallback for unknown ones
+  assert.equal(inferCategoryIconId("Courses"), "cart");
+  assert.equal(inferCategoryIconId("Vélo"), "bike");
+  assert.equal(inferCategoryIconId("Vacances"), "plane");
+  assert.equal(inferCategoryIconId("Sport"), "dumbbell");
+  assert.equal(inferCategoryIconId("Animaux"), "paw");
+  assert.equal(inferCategoryIconId("TrucXYZ"), "arrow");
+  assert.equal(resolveCategoryIconId("Vacances", "exp", prefs), "plane");
+  assert.equal(resolveCategoryIconId("TrucXYZ", "exp", prefs), "arrow");
+
+  // 5. Explicit choice on creation, manual override, rename persistence, and delete cleanup
+  const added = addCategory(prefs, "exp", "Cadeaux famille", "gift");
+  assert.equal(added.ok, true);
+  assert.equal(resolveCategoryIconId("Cadeaux famille", "exp", prefs), "gift");
+
+  const renamedCustom = renameCategory(prefs, "exp", "Cadeaux famille", "Présents");
+  assert.equal(renamedCustom.ok, true);
+  assert.equal(resolveCategoryIconId("Présents", "exp", prefs), "gift");
+  assert.equal("Cadeaux famille" in (prefs.categoryIcons || {}), false);
+
+  const renamedDefault = renameCategory(prefs, "exp", "Alimentation", "Supermarchés");
+  assert.equal(renamedDefault.ok, true);
+  assert.equal(resolveCategoryIconId("Supermarchés", "exp", prefs), "cart");
+
+  assert.equal(setCategoryIcon(prefs, "Présents", "heart"), true);
+  assert.equal(resolveCategoryIconId("Présents", "exp", prefs), "heart");
+
+  const deleted = deleteCategory(prefs, "exp", "Présents", "Autre", []);
+  assert.equal(deleted.ok, true);
+  assert.equal("Présents" in (prefs.categoryIcons || {}), false);
 });
